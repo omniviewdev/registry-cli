@@ -18,9 +18,7 @@ package cmd
 
 import (
 	"fmt"
-	"path/filepath"
 
-	"github.com/omniviewdev/registry-cli/pkg"
 	"github.com/omniviewdev/registry-cli/pkg/packager"
 	"github.com/omniviewdev/registry-cli/pkg/types"
 	"github.com/spf13/cobra"
@@ -37,8 +35,8 @@ var (
 var packageCmd = &cobra.Command{
 	Use:   "package [path]",
 	Short: "Package a plugin for distribution",
-	Long: `Package compiles the necessary binaries and files into the proper
-location for uploading to the Omniview Plugin Registry.`,
+	Long: `Package prepares artifacts for uploading to the Omniview Plugin Registry.
+Plugins that declare only themes, or only themes and visuals, are packaged without building binaries or UI assets.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		switch len(args) {
 		case 0:
@@ -54,13 +52,14 @@ location for uploading to the Omniview Plugin Registry.`,
 		}
 
 		opts := packager.PackOpts{
-			PluginDir: args[0],
-			OutDir:    outdir,
-			Version:   version,
-			Clean:     clean,
+			PluginDir:  args[0],
+			OutDir:     outdir,
+			Version:    version,
+			Clean:      clean,
+			RequireAll: publish,
 		}
 
-		meta, err := packager.RunPackCommand(opts)
+		result, err := packager.RunPackCommand(opts)
 		if err != nil {
 			return err
 		}
@@ -73,35 +72,17 @@ location for uploading to the Omniview Plugin Registry.`,
 
 		// we're going to also publish to the registry
 		publishOpts := types.PublishOpts{
-			Plugin:       meta.ID,
-			Version:      meta.Version,
-			MetadataPath: filepath.Join(args[0], "plugin.yaml"),
-			DarwinAMD64:  filepath.Join(outdir, "darwin_amd64.tar.gz"),
-			DarwinARM64:  filepath.Join(outdir, "darwin_arm64.tar.gz"),
-			WindowsAMD64: filepath.Join(outdir, "windows_amd64.tar.gz"),
-			WindowsARM64: filepath.Join(outdir, "windows_arm64.tar.gz"),
-			LinuxAMD64:   filepath.Join(outdir, "linux_amd64.tar.gz"),
-			LinuxARM64:   filepath.Join(outdir, "linux_arm64.tar.gz"),
+			Plugin:       result.Metadata.ID,
+			Version:      result.Metadata.Version,
+			DarwinAMD64:  result.Artifacts["darwin_amd64"],
+			DarwinARM64:  result.Artifacts["darwin_arm64"],
+			WindowsAMD64: result.Artifacts["windows_amd64"],
+			WindowsARM64: result.Artifacts["windows_arm64"],
+			LinuxAMD64:   result.Artifacts["linux_amd64"],
+			LinuxARM64:   result.Artifacts["linux_arm64"],
 		}
 
-		indexer, err := pkg.NewIndexer(cmd.Context(), pkg.IndexerOpts{
-			Bucket: bucket,
-		})
-		if err != nil {
-			return err
-		}
-
-		publisher, err := pkg.NewPublisher(cmd.Context(), pkg.PublisherOpts{
-			Bucket: bucket,
-		})
-		if err != nil {
-			return err
-		}
-
-		if err := publisher.Publish(cmd.Context(), publishOpts); err != nil {
-			return err
-		}
-		if err := indexer.UpdateIndex(cmd.Context(), publishOpts); err != nil {
+		if err := publishRelease(cmd.Context(), publishOpts); err != nil {
 			return err
 		}
 
@@ -118,9 +99,9 @@ func init() {
 	rootCmd.AddCommand(packageCmd)
 
 	packageCmd.Flags().
-		BoolVarP(&clean, "clean", "c", true, "Clean the output directory before packaging")
+		BoolVarP(&clean, "clean", "c", true, "Remove stale platform archives and checksums after successful packaging")
 	packageCmd.Flags().
-		StringVarP(&outdir, "out", "o", "build", "Output directory for the plugin packages")
+		StringVarP(&outdir, "out", "o", "build", "Output directory for the plugin packages (relative to the plugin directory unless absolute)")
 	packageCmd.Flags().
 		StringVarP(&version, "version", "v", "", "Version to use for the build. Defaults to what is in the plugin.yaml")
 

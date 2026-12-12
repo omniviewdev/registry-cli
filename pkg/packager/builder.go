@@ -14,63 +14,55 @@ type BuildResult struct {
 	Err       error
 }
 
-// BuildAll builds binaries concurrently and runs the UI build once.
-// It places the UI and binaries into per-platform directories under `outdir`.
-func BuildAll(pluginDir, version, outdir string, platforms []Platform) []BuildResult {
-	// Step 1: Prepare all output dirs
-	outputDirs := map[string]string{}
-	for _, plat := range platforms {
-		dir := filepath.Join(pluginDir, outdir, plat.Key())
+// buildAll builds binaries concurrently and runs the UI build once.
+func buildAll(pluginDir, outdir string, platforms []Platform) []BuildResult {
+	results := make([]BuildResult, len(platforms))
+	active := make([]Platform, 0, len(platforms))
+	for i, plat := range platforms {
+		dir := filepath.Join(outdir, plat.Key())
+		results[i] = BuildResult{Platform: plat, OutputDir: dir}
 		if err := os.MkdirAll(filepath.Join(dir, "bin"), 0755); err != nil {
-			fmt.Printf("❌ Failed to create output dir for %s: %v\n", plat.Key(), err)
+			results[i].Err = fmt.Errorf("create platform output directory: %w", err)
 			continue
 		}
-		outputDirs[plat.Key()] = dir
+		active = append(active, plat)
+	}
+	if len(active) == 0 {
+		return results
 	}
 
-	// Step 2: Copy plugin.yaml meta into root of package
-	pluginMeta := filepath.Join(pluginDir, "plugin.yaml")
-	for _, plat := range platforms {
-		dest := filepath.Join(outputDirs[plat.Key()], "plugin.yaml")
-		if err := CopyFile(pluginMeta, dest); err != nil {
-			fmt.Printf("❌ Failed to copy plugin.yaml to %s: %v\n", plat.Key(), err)
-		}
-	}
-
-	// Step 3: Build UI once (concurrently)
+	// Build UI once, alongside the platform builds.
 	uiErrChan := make(chan error, 1)
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		err := buildUIAndCopy(pluginDir, platforms, outdir)
+		err := buildUIAndCopy(pluginDir, active, outdir)
 		uiErrChan <- err
 	}()
 
-	// Step 4: Build binaries concurrently
-	binResults := make([]BuildResult, len(platforms))
-	for i, plat := range platforms {
+	for i := range results {
+		if results[i].Err != nil {
+			continue
+		}
 		wg.Add(1)
-		go func(i int, plat Platform) {
+		go func(result *BuildResult) {
 			defer wg.Done()
-			dir := outputDirs[plat.Key()]
-			err := buildBinary(pluginDir, dir, plat)
-			binResults[i] = BuildResult{Platform: plat, OutputDir: dir, Err: err}
-		}(i, plat)
+			result.Err = buildBinary(pluginDir, result.OutputDir, result.Platform)
+		}(&results[i])
 	}
 
 	wg.Wait()
 
 	if err := <-uiErrChan; err != nil {
-		fmt.Println("❌ UI build failed:", err)
-		for i := range binResults {
-			if binResults[i].Err == nil {
-				binResults[i].Err = fmt.Errorf("UI build failed: %v", err)
+		for i := range results {
+			if results[i].Err == nil {
+				results[i].Err = fmt.Errorf("UI build failed: %w", err)
 			}
 		}
 	}
 
-	return binResults
+	return results
 }
 
 func buildBinary(pluginDir, output string, plat Platform) error {
@@ -79,11 +71,6 @@ func buildBinary(pluginDir, output string, plat Platform) error {
 		binName += ".exe"
 	}
 	outPath := filepath.Join(output, "bin", binName)
-
-	if _, err := os.Stat(outPath); err == nil {
-		fmt.Printf("⚠️  Skipping %s (already built)\n", plat.Key())
-		return nil
-	}
 
 	fmt.Printf("Building binary for %s...\n", plat.Key())
 
@@ -114,7 +101,7 @@ func buildUIAndCopy(pluginDir string, platforms []Platform, outdir string) error
 	srcAssets := filepath.Join(uiPath, "dist", "assets")
 
 	for _, plat := range platforms {
-		destAssets := filepath.Join(pluginDir, outdir, plat.Key(), "assets")
+		destAssets := filepath.Join(outdir, plat.Key(), "assets")
 		if err := os.MkdirAll(destAssets, 0755); err != nil {
 			return fmt.Errorf("failed to create assets dir: %w", err)
 		}
@@ -125,7 +112,7 @@ func buildUIAndCopy(pluginDir string, platforms []Platform, outdir string) error
 			}
 			rel, _ := filepath.Rel(srcAssets, path)
 			dest := filepath.Join(destAssets, rel)
-			return CopyFile(path, dest)
+			return copyPackageFile(path, dest)
 		})
 		if err != nil {
 			return fmt.Errorf("failed to copy UI to %s: %w", plat.Key(), err)
