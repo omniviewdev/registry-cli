@@ -5,7 +5,7 @@ import (
 	"os"
 	"slices"
 
-	"gopkg.in/yaml.v3"
+	"github.com/omniviewdev/plugin-sdk/pkg/theme"
 )
 
 type PluginMetaFormat int
@@ -32,6 +32,9 @@ type PluginMeta struct {
 	Dependencies []string           `json:"dependencies" yaml:"dependencies"`
 	Capabilities []string           `json:"capabilities" yaml:"capabilities"`
 	Theme        PluginTheme        `json:"theme"        yaml:"theme"`
+	Themes       *theme.ThemesSpec  `json:"themes,omitempty" yaml:"themes,omitempty"`
+	Visuals      *VisualsSpec       `json:"visuals,omitempty" yaml:"visuals,omitempty"`
+	Roles        []theme.PluginRole `json:"roles,omitempty" yaml:"roles,omitempty"`
 }
 
 // HasUICapabilities checks if the plugin has UI capabilities. This is used
@@ -63,6 +66,25 @@ type PluginMaintainer struct {
 	Email string `json:"email" yaml:"email"`
 }
 
+// IsPortableTheme reports whether a validated manifest declares themes and no code capabilities.
+func IsPortableTheme(capabilities []string) bool {
+	hasThemes := false
+	for _, capability := range capabilities {
+		switch capability {
+		case theme.Capability:
+			hasThemes = true
+		case "visuals":
+		default:
+			return false
+		}
+	}
+	return hasThemes
+}
+
+type VisualsSpec struct {
+	Packs []string `json:"packs" yaml:"packs"`
+}
+
 type PluginTheme struct {
 	Colors struct {
 		Primary   string `json:"primary"   yaml:"primary"`
@@ -91,22 +113,11 @@ type PluginResourceComponent struct {
 }
 
 func (c *PluginMeta) Load(reader io.Reader) error {
-	return yaml.NewDecoder(reader).Decode(c)
-}
-
-// LoadMetadata
-func LoadMetadata(path string) PluginMeta {
-	file, err := os.Open(path)
+	_, doc, err := ReadManifest(reader)
 	if err != nil {
-		return PluginMeta{}
+		return err
 	}
-
-	meta := PluginMeta{}
-	if err := yaml.NewDecoder(file).Decode(&meta); err != nil {
-		return PluginMeta{}
-	}
-
-	return meta
+	return doc.Decode(c)
 }
 
 // LoadMarkdown loads a plugin Markdown file from a given path (if it exists)

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"time"
 
@@ -63,9 +62,7 @@ func NewIndexer(ctx context.Context, opts IndexerOpts) (*Indexer, error) {
 }
 
 // UpdateIndex updates the plugin index with the new release
-func (i *Indexer) UpdateIndex(ctx context.Context, opts types.PublishOpts) error {
-	// get the metadata file
-	metadata := types.LoadMetadata(opts.MetadataPath)
+func (i *Indexer) UpdateIndex(ctx context.Context, opts types.PublishOpts, metadata types.PluginMeta) error {
 	index, err := i.getPluginIndex(ctx, opts.Plugin)
 	if err != nil {
 		return err
@@ -73,7 +70,10 @@ func (i *Indexer) UpdateIndex(ctx context.Context, opts types.PublishOpts) error
 
 	// build out our release objects
 	releases := opts.ToReleases()
-	pluginIndex := i.updateIndex(index, releases, metadata)
+	pluginIndex, err := i.updateIndex(index, releases, metadata)
+	if err != nil {
+		return err
+	}
 	_, err = i.setPluginIndex(ctx, pluginIndex)
 	if err != nil {
 		return err
@@ -129,9 +129,9 @@ func (i *Indexer) updateIndex(
 	index types.PluginIndex,
 	releases []types.Release,
 	metadata types.PluginMeta,
-) types.PluginIndex {
-	if len(releases) < 1 {
-		panic("cannot submit an empty number of releases")
+) (types.PluginIndex, error) {
+	if len(releases) == 0 {
+		return index, fmt.Errorf("no platform archives supplied for indexing")
 	}
 
 	versionInfo := types.PluginVersionInformation{
@@ -145,37 +145,21 @@ func (i *Indexer) updateIndex(
 	// build the versions out
 	for _, release := range releases {
 		if release.Plugin != index.ID {
-			// not sure how we got here, but don't let this keep going
-			log.Printf("got release that wasn't part of plugin '%s'\n", release.Plugin)
-			continue
+			return index, fmt.Errorf("archive owner %q does not match index owner %q", release.Plugin, index.ID)
 		}
-		info := types.PluginArchitectureInformation{
-			Checksum:    "TODO",
-			DownloadURL: release.BucketPath(),
-		}
-
-		// Calculate Checksum
 		f, err := os.Open(release.Path)
 		if err != nil {
-			log.Fatal(err)
+			return index, fmt.Errorf("open release archive %q: %w", release.Path, err)
 		}
-		defer f.Close()
-
 		h := sha256.New()
-		if _, err := io.Copy(h, f); err != nil {
-			log.Fatal(err)
-		}
-		info.Checksum = hex.EncodeToString(h.Sum(nil))
-
-		// Calculate file info
-		fileInfo, err := os.Stat(release.Path)
+		size, err := io.Copy(h, f)
+		f.Close()
 		if err != nil {
-			fmt.Println("Failed to calculate size: ", err)
-		} else {
-			info.Size = fileInfo.Size()
+			return index, fmt.Errorf("hash release archive %q: %w", release.Path, err)
 		}
-
-		versionInfo.Architectures[release.OSArch()] = info
+		versionInfo.Architectures[release.OSArch()] = types.PluginArchitectureInformation{
+			Checksum: hex.EncodeToString(h.Sum(nil)), DownloadURL: release.BucketPath(), Size: size,
+		}
 	}
 
 	index.LatestVersion = versionInfo
@@ -186,7 +170,7 @@ func (i *Indexer) updateIndex(
 	index.Icon = metadata.Icon
 	index.Name = metadata.Name
 
-	return index
+	return index, nil
 }
 
 // getPluginIndex returns a plugin index either from the bucket if it exists, or a new one
@@ -291,7 +275,7 @@ func (i *Indexer) store(ctx context.Context, b []byte, bucketPath string) (strin
 	_, err := i.s3Client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket: aws.String(i.bucket),
 		Key:    aws.String(bucketPath),
-		Body:   bytes.NewBuffer(b),
+		Body:   bytes.NewReader(b),
 	})
 	if err != nil {
 		var apiErr smithy.APIError

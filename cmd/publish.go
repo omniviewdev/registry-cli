@@ -17,6 +17,7 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 package cmd
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/omniviewdev/registry-cli/pkg"
@@ -67,24 +68,7 @@ the indexes within the registry to show the new version.`,
 			LinuxARM64:   linux_arm64,
 		}
 
-		indexer, err := pkg.NewIndexer(cmd.Context(), pkg.IndexerOpts{
-			Bucket: bucket,
-		})
-		if err != nil {
-			return err
-		}
-
-		publisher, err := pkg.NewPublisher(cmd.Context(), pkg.PublisherOpts{
-			Bucket: bucket,
-		})
-		if err != nil {
-			return err
-		}
-
-		if err := publisher.Publish(cmd.Context(), opts); err != nil {
-			return err
-		}
-		if err := indexer.UpdateIndex(cmd.Context(), opts); err != nil {
+		if err := publishRelease(cmd.Context(), opts); err != nil {
 			return err
 		}
 
@@ -93,11 +77,30 @@ the indexes within the registry to show the new version.`,
 	},
 }
 
+func publishRelease(ctx context.Context, opts types.PublishOpts) error {
+	metadata, err := pkg.ReleaseMetadata(opts)
+	if err != nil {
+		return err
+	}
+	indexer, err := pkg.NewIndexer(ctx, pkg.IndexerOpts{Bucket: bucket})
+	if err != nil {
+		return err
+	}
+	publisher, err := pkg.NewPublisher(ctx, pkg.PublisherOpts{Bucket: bucket})
+	if err != nil {
+		return err
+	}
+	if err := publisher.Publish(ctx, opts); err != nil {
+		return err
+	}
+	return indexer.UpdateIndex(ctx, opts, metadata)
+}
+
 func init() {
 	rootCmd.AddCommand(publishCmd)
 
 	publishCmd.Flags().StringVarP(&bucket, "bucket", "b", "", "bucket to upload to")
-	publishCmd.Flags().StringVarP(&metadata, "metadata", "m", "", "path to plugin metadata file")
+	publishCmd.Flags().StringVarP(&metadata, "metadata", "m", "", "optional manifest to check against the archived plugin.yaml")
 	publishCmd.Flags().StringVar(&darwin_arm64, "darwin_arm64", "", "path to a darwin/arm64 build")
 	publishCmd.Flags().StringVar(&darwin_amd64, "darwin_amd64", "", "path to a darwin/amd64 build")
 	publishCmd.Flags().
