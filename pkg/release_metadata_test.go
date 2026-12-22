@@ -3,6 +3,7 @@ package pkg
 import (
 	"archive/tar"
 	"compress/gzip"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -134,6 +135,106 @@ func TestReleaseMetadataAcceptsLargeCodeArchive(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The tar ends before the gzip stream does, so what follows it counts too.
+func TestReleaseMetadataReadsPastTheTarEnd(t *testing.T) {
+	const theme = "id: arctic\nversion: 1.0.0\ncapabilities: [themes]\nthemes: {families: [themes/a.theme.json]}\n"
+	appendTo := func(t *testing.T, path string, write func(io.Writer) error) {
+		t.Helper()
+		file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(write(file), file.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	member := func(data []byte) func(io.Writer) error {
+		return func(w io.Writer) error {
+			gz := gzip.NewWriter(w)
+			_, err := gz.Write(data)
+			return errors.Join(err, gz.Close())
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		build func(*testing.T) string
+		want  string
+	}{
+		{"zeros inside the stream", func(t *testing.T) string {
+			path := filepath.Join(t.TempDir(), "plugin.tar.gz")
+			file, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			gz, err := gzip.NewWriterLevel(file, gzip.BestSpeed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tw := tar.NewWriter(gz)
+			if err := tw.WriteHeader(&tar.Header{Name: "plugin.yaml", Mode: 0644, Size: int64(len(theme))}); err != nil {
+				t.Fatal(err)
+			}
+			_, err = io.WriteString(tw, theme)
+			if err := errors.Join(err, tw.Close()); err != nil {
+				t.Fatal(err)
+			}
+			zeros := make([]byte, 1<<20)
+			for range 2 << 10 {
+				if _, err := gz.Write(zeros); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := gz.Close(); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}, "expanded archive exceeds 75497472 bytes"},
+		{"checksum", func(t *testing.T) string {
+			path := writeArchive(t, manifestMember(codeManifest))
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data[len(data)-8] ^= 0xff // The trailer is the CRC and the length.
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			return path
+		}, "gzip: invalid checksum"},
+		{"second member", func(t *testing.T) string {
+			path := writeArchive(t, manifestMember(codeManifest))
+			appendTo(t, path, member([]byte("more")))
+			return path
+		}, "data after the gzip stream"},
+		{"second member after padding", func(t *testing.T) string {
+			path := writeArchive(t, manifestMember(codeManifest))
+			appendTo(t, path, func(w io.Writer) error {
+				_, err := w.Write(make([]byte, 512))
+				return errors.Join(err, member([]byte("more"))(w))
+			})
+			return path
+		}, "data after the gzip stream"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ReleaseMetadata(releaseOptions(tc.build(t)))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("release error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+	t.Run("zero padding", func(t *testing.T) {
+		path := writeArchive(t, manifestMember(codeManifest))
+		appendTo(t, path, func(w io.Writer) error {
+			_, err := w.Write(make([]byte, 10240))
+			return err
+		})
+		if _, err := ReleaseMetadata(releaseOptions(path)); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestReleaseMetadataRefusesOversizedCompressedArchive(t *testing.T) {

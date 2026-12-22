@@ -2,6 +2,7 @@ package pkg
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"fmt"
@@ -138,16 +139,21 @@ func archiveMetadata(name string) (types.PluginMeta, error) {
 // the archive or that a case-insensitive host takes for an earlier one, and
 // anything but files and directories. Nothing is extracted.
 //
-// The expanded stream, headers and padding included, keeps to limit. Once the
-// manifest names a theme bundle, the whole stream, what came before the manifest
-// included, keeps to types.MaxDataArchiveBytes. The manifest may be anywhere:
-// tar writes members in directory order.
+// The expanded stream, headers, padding and what follows the tar's end
+// included, keeps to limit. Once the manifest names a theme bundle, the whole
+// stream, what came before the manifest included, keeps to
+// types.MaxDataArchiveBytes. The manifest may be anywhere: tar writes members in
+// directory order. The archive is one gzip member: after it only zero padding
+// may follow.
 func readArchiveManifest(archive io.Reader, limit int64, read func(io.Reader) (themeBundle bool, err error)) error {
-	gz, err := gzip.NewReader(archive)
+	// gzip reads a byte reader no further than its member.
+	compressed := bufio.NewReader(archive)
+	gz, err := gzip.NewReader(compressed)
 	if err != nil {
 		return err
 	}
 	defer gz.Close()
+	gz.Multistream(false)
 	budget := limit
 	stream := &io.LimitedReader{R: gz, N: budget + 1}
 	tr := tar.NewReader(stream)
@@ -167,7 +173,14 @@ func readArchiveManifest(archive io.Reader, limit int64, read func(io.Reader) (t
 			if !found {
 				return fmt.Errorf("missing plugin.yaml")
 			}
-			return nil
+			// The gzip checksum is verified only at the end of its stream.
+			if _, err := io.Copy(io.Discard, stream); err != nil {
+				return err
+			}
+			if stream.N == 0 {
+				return tooLarge()
+			}
+			return onlyPadding(compressed)
 		}
 		if err != nil {
 			return err
@@ -223,6 +236,23 @@ func readArchiveManifest(archive io.Reader, limit int64, read func(io.Reader) (t
 				return tooLarge()
 			}
 			stream.N = budget + 1 - consumed
+		}
+	}
+}
+
+// onlyPadding reads r to its end and refuses any byte that is not zero: a second
+// gzip member, or other data the scan did not see.
+func onlyPadding(r io.ByteReader) error {
+	for {
+		b, err := r.ReadByte()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if b != 0 {
+			return fmt.Errorf("archive has data after the gzip stream")
 		}
 	}
 }
