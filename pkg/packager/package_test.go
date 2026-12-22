@@ -47,20 +47,20 @@ func TestThemePackageRejectsBadInputs(t *testing.T) {
 		{"missing capability", "capabilities: [ui]\n" + themesDeclaration, nil, "themes capability"},
 		{"traversal", "capabilities: [themes]\nthemes: {families: [themes/../secret.theme.json]}\n", nil, "invalid theme family path"},
 		{"duplicate", "capabilities: [themes]\nthemes: {families: [themes/arctic.theme.json, themes/arctic.theme.json]}\n", nil, "duplicate theme family path"},
-		{"missing", "capabilities: [themes]\n" + themesDeclaration, nil, "inspect package input \"themes/arctic.theme.json\""},
+		{"missing", "capabilities: [themes]\n" + themesDeclaration, nil, "themes.families[0]: file not found"},
 		{"malformed", "capabilities: [themes]\n" + themesDeclaration, func(t *testing.T, dir string) {
 			writeTestFile(t, filepath.Join(dir, arcticFamilyPath), "{")
-		}, "theme family \"themes/arctic.theme.json\""},
+		}, "themes.families[0]: "},
 		{"retired contract", "capabilities: [themes]\n" + themesDeclaration, func(t *testing.T, dir string) {
 			writeTestFile(t, filepath.Join(dir, arcticFamilyPath), strings.Replace(arcticFamilyJSON, `"contract":3`, `"contract":2`, 1))
 		}, "must use schema omniview.theme/v1 and contract 3"},
 		{"unknown color role", "capabilities: [themes]\n" + themesDeclaration, func(t *testing.T, dir string) {
 			writeTestFile(t, filepath.Join(dir, arcticFamilyPath), strings.Replace(arcticFamilyJSON, `"accent"`, `"not-a-role"`, 1))
-		}, `theme family "themes/arctic.theme.json": variant "night": unknown color role "not-a-role"`},
+		}, `themes.families[0]: variant "night": unknown color role "not-a-role"`},
 		{"duplicate family ID", "capabilities: [themes]\nthemes: {families: [themes/arctic.theme.json, themes/alternate.theme.json]}\n", func(t *testing.T, dir string) {
 			writeTestFile(t, filepath.Join(dir, arcticFamilyPath), arcticFamilyJSON)
 			writeTestFile(t, filepath.Join(dir, "themes", "alternate.theme.json"), arcticFamilyJSON)
-		}, `theme family "themes/alternate.theme.json" repeats family ID "arctic"`},
+		}, "themes.families[1] repeats the family id of themes.families[0]"},
 		{"script document", "capabilities: [themes]\n" + themesDeclaration, func(t *testing.T, dir string) {
 			writeTestFile(t, filepath.Join(dir, arcticFamilyPath), arcticFamilyJSON)
 			writeTestFile(t, filepath.Join(dir, "LICENSE"), "#!example\n")
@@ -94,7 +94,7 @@ func TestPackageRejectsInvalidRoleDeclarations(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	for _, tc := range []struct{ name, roles, want string }{
 		{"unknown base", "roles: [{id: ice, derive: invented-role}]\n", `role "ice" derive must name a built-in color role`},
-		{"unknown member", "roles: [{id: ice, derive: accent, script: x}]\n", `unknown role field "script"`},
+		{"unknown member", "roles: [{id: ice, derive: accent, script: x}]\n", `unknown key "script" (at roles[0].script)`},
 		{"null roles", "roles: null\n", "roles must be a list"},
 		{"invalid default", "roles: [{id: ice, derive: accent, default: {dark: blue}}]\n", "default.dark requires a 6- or 8-digit hex literal"},
 	} {
@@ -116,29 +116,29 @@ func TestCompoundPackageRejectsInvalidVisualInputs(t *testing.T) {
 	}{
 		{"missing declaration", compoundCapability + themesDeclaration, "", nil, "nonempty visuals.packs"},
 		{"missing capability", "capabilities: [themes]\n" + themesDeclaration + visualsDeclaration, "", nil, "visuals declaration requires the visuals capability"},
-		{"traversal", compoundCapability + themesDeclaration + "visuals: {packs: [visuals/../pack.json]}\n", "", nil, "canonical .json path under visuals/"},
-		{"pack path alias", compoundCapability + themesDeclaration + "visuals: {packs: [visuals/sets/arctic.json, visuals/sets/ARCTIC.json]}\n", "", nil, "conflicts with"},
+		{"traversal", compoundCapability + themesDeclaration + "visuals: {packs: [visuals/../pack.json]}\n", "", nil, "visuals.packs[0] must be a canonical .json path under visuals/"},
+		{"pack path alias", compoundCapability + themesDeclaration + "visuals: {packs: [visuals/sets/arctic.json, visuals/sets/ARCTIC.json]}\n", "", nil, "visuals.packs[1] conflicts with visuals.packs[0]"},
 		{"schema", "", strings.Replace(arcticVisualJSON, "omniview.visuals/v1", "omniview.visuals/v2", 1), nil, `schema must be "omniview.visuals/v1"`},
 		{"owner", "", strings.Replace(arcticVisualJSON, "arctic/icons", "other/icons", 1), nil, "must be in plugin \"arctic\"'s namespace"},
 		{"duplicate pack ID", compoundCapability + themesDeclaration + "visuals: {packs: [visuals/sets/arctic.json, visuals/sets/other.json]}\n", "", func(t *testing.T, dir string) {
 			writeTestFile(t, filepath.Join(dir, "visuals", "sets", "other.json"), arcticVisualJSON)
-		}, `repeats pack ID "arctic/icons"`},
-		{"missing asset", "", strings.Replace(arcticVisualJSON, "icicle.svg", "missing.svg", 1), nil, `inspect package input "visuals/sets/icons/missing.svg"`},
+		}, "visuals.packs[1] repeats the pack id of visuals.packs[0]"},
+		{"missing asset", "", strings.Replace(arcticVisualJSON, "icicle.svg", "missing.svg", 1), nil, "visuals.packs[0]: assets[0].file: file not found"},
 		{"asset traversal", "", strings.Replace(arcticVisualJSON, "icons/icicle.svg", "../../private.svg", 1), nil, "canonical relative .svg or .png path"},
 		{"asset format", "", strings.Replace(arcticVisualJSON, "icicle.svg", "icicle.js", 1), nil, "canonical relative .svg or .png path"},
 		{"asset mode", "", strings.Replace(arcticVisualJSON, "mask", "other", 1), nil, "mode must be mask or image"},
 		{"asset path alias", "", strings.TrimSuffix(arcticVisualJSON, "]}") + `,{"id":"other","file":"icons/ICICLE.svg","mode":"mask"}]}`, nil, "conflicts with"},
 		{"pack oversize", "", "", func(t *testing.T, dir string) {
 			writeTestFile(t, filepath.Join(dir, arcticVisualPath), strings.Repeat(" ", maxVisualPackBytes+1))
-		}, `package input "visuals/sets/arctic.json" exceeds 4194304 bytes`},
+		}, "visuals.packs[0]: exceeds 4194304 bytes"},
 		{"asset oversize", "", "", func(t *testing.T, dir string) {
 			writeTestFile(t, filepath.Join(dir, arcticAssetPath), strings.Repeat(" ", maxVisualAssetBytes+1))
-		}, `package input "visuals/sets/icons/icicle.svg" exceeds 262144 bytes`},
+		}, "visuals.packs[0]: assets[0].file: exceeds 262144 bytes"},
 		{"symlink directory", "", strings.Replace(arcticVisualJSON, "icons/icicle.svg", "linked/icicle.svg", 1), func(t *testing.T, dir string) {
 			if err := os.Symlink("icons", filepath.Join(dir, "visuals", "sets", "linked")); err != nil {
 				t.Skipf("cannot create symlink: %v", err)
 			}
-		}, `package directory "visuals/sets/linked" must be a directory, not a symlink or file`},
+		}, "visuals.packs[0]: assets[0].file: its directory must be a directory, not a symlink or file"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -162,6 +162,35 @@ func TestCompoundPackageRejectsInvalidVisualInputs(t *testing.T) {
 			assertPackageRejection(t, dir, tc.want)
 		})
 	}
+}
+
+// The archived manifest is the stamped one, so both reads apply the SDK's rules.
+func TestPackageAppliesManifestRulesToStampedThemePacks(t *testing.T) {
+	const declaration = "capabilities: [themes]\n" + themesDeclaration
+	for _, tc := range []struct{ name, manifest, want string }{
+		{"unknown key", publishManifest + declaration + "sparkle: private-value\n", `unknown key "sparkle"`},
+		{"id rule", strings.Replace(publishManifest, "id: arctic", "id: private_value", 1) + declaration, "plugin.yaml: id: "},
+		{"mistyped value", publishManifest + declaration + "tags: private-value\n", "cannot unmarshal field"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writePluginFixture(t, dir, map[string]string{"plugin.yaml": tc.manifest, arcticFamilyPath: arcticFamilyJSON})
+			_, err := RunPackCommand(PackOpts{PluginDir: dir, OutDir: "release", Version: "1.1.0"})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("package error = %v, want %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "private") {
+				t.Fatalf("package error echoes a manifest value: %v", err)
+			}
+		})
+	}
+}
+
+func TestPackageNamesMissingPublishKeys(t *testing.T) {
+	dir := t.TempDir()
+	manifest := strings.Replace(publishManifest, "website: https://example.test\n", "", 1)
+	writeTestFile(t, filepath.Join(dir, "plugin.yaml"), manifest+"capabilities: [ui]\n")
+	assertPackageRejection(t, dir, "plugin.yaml: missing required keys: website")
 }
 
 func assertPackageRejection(t *testing.T, dir, want string) {
@@ -208,9 +237,9 @@ func TestPackageFailsWhenNoBuildSucceeds(t *testing.T) {
 
 func TestThemePackageRejectsInvalidManifest(t *testing.T) {
 	for _, tc := range []struct{ name, contents, want string }{
-		{"empty", "# No manifest\n", "YAML mapping"},
-		{"sequence", "- id: arctic\n", "YAML mapping"},
-		{"extra document", publishManifest + "---\nid: other\n", "exactly one YAML document"},
+		{"empty", "# No manifest\n", "must be a mapping"},
+		{"sequence", "- id: arctic\n", "must be a mapping"},
+		{"extra document", publishManifest + "---\nid: other\n", "unexpected second YAML document"},
 		{"oversized", "#" + strings.Repeat("x", 256<<10), "exceeds 262144 bytes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -342,6 +371,10 @@ func testMixedBuild(t *testing.T, declaration string, dataFiles map[string]strin
 		if err != nil {
 			t.Fatal(err)
 		}
+		// A reader learns the plugin before its binaries.
+		if len(files) == 0 && h.Name != "plugin.yaml" {
+			t.Fatalf("first archive member is %q, want the manifest", h.Name)
+		}
 		body, err := io.ReadAll(tr)
 		if err != nil {
 			t.Fatal(err)
@@ -360,6 +393,100 @@ func testMixedBuild(t *testing.T, declaration string, dataFiles map[string]strin
 		if files[name] != want {
 			t.Fatalf("mixed archive did not retain %q", name)
 		}
+	}
+}
+
+// fakeToolchain replaces go and pnpm on PATH with shell scripts.
+func fakeToolchain(t *testing.T, goScript, pnpmScript string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("build fixture uses POSIX shell scripts")
+	}
+	tools := t.TempDir()
+	for name, script := range map[string]string{"go": goScript, "pnpm": pnpmScript} {
+		if err := os.WriteFile(filepath.Join(tools, name), []byte("#!/bin/sh\n"+script), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", tools)
+}
+
+func TestPackageRefusesLinkedUIAssets(t *testing.T) {
+	for name, script := range map[string]string{
+		"file":      "/bin/mkdir -p dist/assets\n/bin/ln -s \"$OUTSIDE/secret\" dist/assets/leak.js\n",
+		"directory": "/bin/mkdir -p dist\n/bin/ln -s \"$OUTSIDE\" dist/assets\n",
+		"parent":    "/bin/ln -s \"$OUTSIDE\" dist\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, outside := t.TempDir(), t.TempDir()
+			writePluginFixture(t, outside, map[string]string{"secret": "outside", "assets/secret": "outside"})
+			writePluginFixture(t, dir, map[string]string{
+				"plugin.yaml":     publishManifest + "capabilities: [ui]\n",
+				"ui/package.json": "{}",
+			})
+			// The build environment is scrubbed, so the script names the target itself.
+			fakeToolchain(t, ": > \"$3\"\n", "OUTSIDE='"+outside+"'\n"+script)
+			_, err := RunPackCommand(PackOpts{PluginDir: dir, OutDir: "release"})
+			if err == nil || !strings.Contains(err.Error(), "not a symlink") || !strings.Contains(err.Error(), `"dist`) {
+				t.Fatalf("package error = %v, want a refused link that names its path", err)
+			}
+		})
+	}
+}
+
+func TestBuildProcessesDoNotSeePublishingCredentials(t *testing.T) {
+	dir := t.TempDir()
+	writePluginFixture(t, dir, map[string]string{
+		"plugin.yaml":     publishManifest + "capabilities: [ui]\n",
+		"ui/package.json": "{}",
+	})
+	fakeToolchain(t, "/usr/bin/env > \"$3\"\n", "/bin/mkdir -p dist/assets\n/usr/bin/env > dist/assets/env.txt\n")
+	for _, key := range []string{"OMNIVIEW_MARKETPLACE_API_KEY", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"} {
+		t.Setenv(key, "publishing-credential")
+	}
+	t.Setenv("GOFLAGS", "-trimpath")
+	result, err := RunPackCommand(PackOpts{PluginDir: dir, OutDir: "release"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive, err := os.Open(result.Artifacts["linux_amd64"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	gz, err := gzip.NewReader(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(gz)
+	seen := 0
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.Name != "bin/plugin" && h.Name != "assets/env.txt" {
+			continue
+		}
+		body, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen++
+		if strings.Contains(string(body), "publishing-credential") {
+			t.Fatalf("%s: the build process saw a publishing credential", h.Name)
+		}
+		for _, want := range []string{"PATH=", "GOFLAGS=-trimpath"} {
+			if !strings.Contains(string(body), want) {
+				t.Fatalf("%s: the build process lost %s", h.Name, want)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatalf("expected the binary and UI environments, got %d", seen)
 	}
 }
 

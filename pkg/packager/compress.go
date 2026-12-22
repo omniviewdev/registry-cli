@@ -18,7 +18,7 @@ func tarGz(sourceDir, outPath string) error {
 		defer gz.Close()
 		tw := tar.NewWriter(gz)
 		defer tw.Close()
-		if err := filepath.Walk(sourceDir, func(path string, info os.FileInfo, err error) error {
+		add := func(path string, info os.FileInfo, err error) error {
 			if err != nil || info.IsDir() {
 				return err
 			}
@@ -44,6 +44,18 @@ func tarGz(sourceDir, outPath string) error {
 			defer f.Close()
 			_, err = io.Copy(tw, f)
 			return err
+		}
+		// The manifest goes first, so a reader learns the plugin before its binaries.
+		manifest := filepath.Join(sourceDir, "plugin.yaml")
+		info, err := os.Lstat(manifest)
+		if err := add(manifest, info, err); err != nil {
+			return err
+		}
+		if err := filepath.Walk(sourceDir, func(path string, info os.FileInfo, err error) error {
+			if path == manifest {
+				return nil
+			}
+			return add(path, info, err)
 		}); err != nil {
 			return err
 		}

@@ -3,6 +3,7 @@ package packager
 import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -49,16 +50,16 @@ func validateVisuals(m *config.PluginMeta) error {
 	if len(m.Visuals.Packs) > maxVisualPacks {
 		return fmt.Errorf("plugin.yaml visuals.packs may contain at most %d paths", maxVisualPacks)
 	}
-	seen := make(map[string]string, len(m.Visuals.Packs))
-	for _, name := range m.Visuals.Packs {
+	seen := make(map[string]int, len(m.Visuals.Packs))
+	for i, name := range m.Visuals.Packs {
 		if !validVisualPath(name) || !strings.HasPrefix(name, "visuals/") || path.Ext(name) != ".json" {
-			return fmt.Errorf("plugin.yaml visual pack %q must be a canonical .json path under visuals/", name)
+			return fmt.Errorf("plugin.yaml visuals.packs[%d] must be a canonical .json path under visuals/", i)
 		}
 		key := strings.ToLower(name)
 		if first, duplicate := seen[key]; duplicate {
-			return fmt.Errorf("plugin.yaml visual pack path %q conflicts with %q", name, first)
+			return fmt.Errorf("plugin.yaml visuals.packs[%d] conflicts with visuals.packs[%d]", i, first)
 		}
-		seen[key] = name
+		seen[key] = i
 	}
 	return nil
 }
@@ -104,14 +105,15 @@ type visualAsset struct {
 func parseVisualPack(owner, name string, data []byte) (visualPackDocument, error) {
 	var doc visualPackDocument
 	if err := json.Unmarshal(data, &doc, json.RejectUnknownMembers(true)); err != nil {
-		return doc, err
+		// The decoder's error quotes member names and values of the pack.
+		return doc, errors.New("not a valid visual pack document: invalid JSON, an unknown member or a wrong type")
 	}
 	if doc.Schema != visualPackSchema {
 		return doc, fmt.Errorf("schema must be %q", visualPackSchema)
 	}
 	prefix, id, ok := strings.Cut(doc.ID, "/")
 	if !ok || len(doc.ID) > 128 || prefix != owner || !visualOwner.MatchString(prefix) || !visualID.MatchString(id) {
-		return doc, fmt.Errorf("id %q must be in plugin %q's namespace", doc.ID, owner)
+		return doc, fmt.Errorf("id must be in plugin %q's namespace", owner)
 	}
 	switch {
 	case len(doc.Assets) > maxVisualAssets:
@@ -123,23 +125,23 @@ func parseVisualPack(owner, name string, data []byte) (visualPackDocument, error
 	case len(doc.Rules) > 8192:
 		return doc, fmt.Errorf("declares more than 8192 rules")
 	}
-	seen := make(map[string]struct{}, len(doc.Assets))
+	seen := make(map[string]int, len(doc.Assets))
 	dir := path.Dir(name)
 	for i := range doc.Assets {
 		asset := &doc.Assets[i]
 		if len(asset.ID) > 64 || !visualID.MatchString(asset.ID) {
-			return doc, fmt.Errorf("asset %d has an invalid id", i+1)
+			return doc, fmt.Errorf("assets[%d].id is invalid", i)
 		}
-		if _, duplicate := seen[asset.ID]; duplicate {
-			return doc, fmt.Errorf("asset id %q is declared twice", asset.ID)
+		if first, duplicate := seen[asset.ID]; duplicate {
+			return doc, fmt.Errorf("assets[%d].id repeats assets[%d].id", i, first)
 		}
-		seen[asset.ID] = struct{}{}
+		seen[asset.ID] = i
 		if asset.Mode != "mask" && asset.Mode != "image" {
-			return doc, fmt.Errorf("asset %q mode must be mask or image", asset.ID)
+			return doc, fmt.Errorf("assets[%d].mode must be mask or image", i)
 		}
 		ext := path.Ext(asset.File)
 		if !validVisualPath(asset.File) || (ext != ".svg" && ext != ".png") || len(dir)+1+len(asset.File) > maxVisualPathBytes {
-			return doc, fmt.Errorf("asset %q file %q must be a canonical relative .svg or .png path", asset.ID, asset.File)
+			return doc, fmt.Errorf("assets[%d].file must be a canonical relative .svg or .png path", i)
 		}
 		asset.File = dir + "/" + asset.File
 	}
@@ -153,7 +155,7 @@ func registerVisualPath(paths map[string]string, name string) error {
 		key := strings.ToLower(name)
 		if first, exists := paths[key]; exists {
 			if first != name {
-				return fmt.Errorf("visual path %q conflicts with %q", name, first)
+				return errors.New("conflicts with another declared path")
 			}
 			break
 		}
@@ -165,45 +167,46 @@ func registerVisualPath(paths map[string]string, name string) error {
 
 func (p *packageInputs) stageVisualPacks(root *os.Root) error {
 	packs := p.meta.Visuals.Packs
-	packIDs := make(map[string]string, len(packs))
+	packIDs := make(map[string]int, len(packs))
 	paths := make(map[string]string, len(packs))
 	assetSizes := make(map[string]int)
-	for _, name := range packs {
+	for i, name := range packs {
+		key := fmt.Sprintf("visuals.packs[%d]", i)
 		if err := registerVisualPath(paths, name); err != nil {
-			return err
+			return atKey(key, err)
 		}
 		data, err := readPackageInput(root, name, maxVisualPackBytes)
 		if err != nil {
-			return err
+			return atKey(key, err)
 		}
 		doc, err := parseVisualPack(p.meta.ID, name, data)
 		if err != nil {
-			return fmt.Errorf("visual pack %q: %w", name, err)
+			return atKey(key, err)
 		}
 		if first, duplicate := packIDs[doc.ID]; duplicate {
-			return fmt.Errorf("visual pack %q repeats pack ID %q from %q", name, doc.ID, first)
+			return fmt.Errorf("%s repeats the pack id of visuals.packs[%d]", key, first)
 		}
-		packIDs[doc.ID] = name
+		packIDs[doc.ID] = i
 		if err := p.addFile(name, data); err != nil {
 			return err
 		}
 		total := 0
-		for _, asset := range doc.Assets {
+		for j, asset := range doc.Assets {
 			size, cached := assetSizes[asset.File]
 			var body []byte
 			if !cached {
-				if err := registerVisualPath(paths, asset.File); err != nil {
-					return fmt.Errorf("visual pack %q asset %q: %w", name, asset.ID, err)
+				err := registerVisualPath(paths, asset.File)
+				if err == nil {
+					body, err = readPackageInput(root, asset.File, maxVisualAssetBytes)
 				}
-				body, err = readPackageInput(root, asset.File, maxVisualAssetBytes)
 				if err != nil {
-					return fmt.Errorf("visual pack %q asset %q: %w", name, asset.ID, err)
+					return atKey(fmt.Sprintf("%s: assets[%d].file", key, j), err)
 				}
 				size = len(body)
 			}
 			total += size
 			if total > maxVisualAssetTotal {
-				return fmt.Errorf("visual pack %q assets exceed %d bytes", name, maxVisualAssetTotal)
+				return fmt.Errorf("%s: assets exceed %d bytes", key, maxVisualAssetTotal)
 			}
 			if !cached {
 				if err := p.addFile(asset.File, body); err != nil {
