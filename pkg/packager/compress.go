@@ -45,7 +45,7 @@ func tarGz(sourceDir, outPath string) error {
 			_, err = io.Copy(tw, f)
 			return err
 		}
-		// publish reads the manifest before it allows a large archive, so it goes first.
+		// The manifest goes first, so a reader learns the plugin before its binaries.
 		manifest := filepath.Join(sourceDir, "plugin.yaml")
 		info, err := os.Lstat(manifest)
 		if err := add(manifest, info, err); err != nil {

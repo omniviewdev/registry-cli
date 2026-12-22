@@ -138,25 +138,23 @@ func archiveMetadata(name string) (types.PluginMeta, error) {
 // the archive or that a case-insensitive host takes for an earlier one, and
 // anything but files and directories. Nothing is extracted.
 //
-// The expanded stream, headers and padding included, keeps to
-// types.MaxDataArchiveBytes until the manifest is read, and for a theme bundle
-// to its end. Any other archive then gets limit, which is not the smaller one.
+// The expanded stream, headers and padding included, keeps to limit. Once the
+// manifest names a theme bundle, the whole stream, what came before the manifest
+// included, keeps to types.MaxDataArchiveBytes. The manifest may be anywhere:
+// tar writes members in directory order.
 func readArchiveManifest(archive io.Reader, limit int64, read func(io.Reader) (themeBundle bool, err error)) error {
 	gz, err := gzip.NewReader(archive)
 	if err != nil {
 		return err
 	}
 	defer gz.Close()
-	budget := int64(types.MaxDataArchiveBytes)
+	budget := limit
 	stream := &io.LimitedReader{R: gz, N: budget + 1}
 	tr := tar.NewReader(stream)
-	found := false
 	tooLarge := func() error {
-		if !found && budget < limit {
-			return fmt.Errorf("plugin.yaml must come within the first %d bytes of the expanded archive", budget)
-		}
 		return fmt.Errorf("expanded archive exceeds %d bytes", budget)
 	}
+	found := false
 	fold := cases.Fold()
 	paths := make(map[string]struct{})
 	var size int64
@@ -218,9 +216,13 @@ func readArchiveManifest(archive io.Reader, limit int64, read func(io.Reader) (t
 			return err
 		}
 		found = true
-		if !themeBundle {
-			stream.N += limit - budget
-			budget = limit
+		if themeBundle {
+			consumed := budget + 1 - stream.N
+			budget = types.MaxDataArchiveBytes
+			if max(consumed, size) > budget {
+				return tooLarge()
+			}
+			stream.N = budget + 1 - consumed
 		}
 	}
 }
