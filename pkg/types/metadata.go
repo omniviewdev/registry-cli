@@ -3,7 +3,6 @@ package types
 import (
 	"io"
 	"os"
-	"slices"
 
 	"github.com/omniviewdev/plugin-sdk/pkg/theme"
 )
@@ -37,48 +36,9 @@ type PluginMeta struct {
 	Roles        []theme.PluginRole `json:"roles,omitempty" yaml:"roles,omitempty"`
 }
 
-// HasUICapabilities checks if the plugin has UI capabilities. This is used
-// to verify plugin loading and staring.
-func (m *PluginMeta) HasUICapabilities() bool {
-	for _, capability := range m.Capabilities {
-		if capability == "ui" {
-			return true
-		}
-	}
-	return false
-}
-
-// HasBackendCapabilities checks if the plugin has UI capabilities. This is used
-// to verify plugin loading and staring.
-func (m *PluginMeta) HasBackendCapabilities() bool {
-	caps := []string{"resource", "exec", "networker", "settings"}
-
-	for _, capability := range m.Capabilities {
-		if slices.Contains(caps, capability) {
-			return true
-		}
-	}
-	return false
-}
-
 type PluginMaintainer struct {
 	Name  string `json:"name"  yaml:"name"`
 	Email string `json:"email" yaml:"email"`
-}
-
-// IsPortableTheme reports whether a validated manifest declares themes and no code capabilities.
-func IsPortableTheme(capabilities []string) bool {
-	hasThemes := false
-	for _, capability := range capabilities {
-		switch capability {
-		case theme.Capability:
-			hasThemes = true
-		case "visuals":
-		default:
-			return false
-		}
-	}
-	return hasThemes
 }
 
 type VisualsSpec struct {

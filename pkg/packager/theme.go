@@ -1,6 +1,7 @@
 package packager
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -31,21 +32,16 @@ type packageInputs struct {
 
 func stagePackageFiles(root *os.Root, stage, version string) (packageInputs, error) {
 	inputs := packageInputs{stage: stage}
-	manifest, err := openPackageInput(root, "plugin.yaml")
+	data, err := readPackageInput(root, "plugin.yaml", types.MaxManifestBytes)
 	if err != nil {
 		return inputs, err
 	}
-	data, doc, err := types.ReadManifest(manifest)
-	manifest.Close()
-	if err != nil {
-		return inputs, fmt.Errorf("read plugin.yaml: %w", err)
-	}
 	meta := &inputs.meta
-	if err := doc.Decode(meta); err != nil {
-		return inputs, fmt.Errorf("parse plugin.yaml: %w", err)
+	if err := meta.Load(bytes.NewReader(data)); err != nil {
+		return inputs, fmt.Errorf("read manifest: %w", err)
 	}
 	if version != "" && version != meta.Version {
-		data, err = withManifestVersion(doc, version)
+		data, err = withManifestVersion(data, version)
 		if err != nil {
 			return inputs, fmt.Errorf("set package version in plugin.yaml: %w", err)
 		}
@@ -53,13 +49,16 @@ func stagePackageFiles(root *os.Root, stage, version string) (packageInputs, err
 			return inputs, fmt.Errorf("version-stamped plugin.yaml exceeds %d bytes", types.MaxManifestBytes)
 		}
 		*meta = config.PluginMeta{}
-		if err := doc.Decode(meta); err != nil {
-			return inputs, fmt.Errorf("parse version-stamped plugin.yaml: %w", err)
+		if err := meta.Load(bytes.NewReader(data)); err != nil {
+			return inputs, fmt.Errorf("read version-stamped manifest: %w", err)
 		}
 		inputs.versionChanged = true
 	}
-	inputs.portable = types.IsPortableTheme(meta.Capabilities)
-	if err := validateMetadata(meta, inputs.portable); err != nil {
+	inputs.portable = meta.IsThemeBundle()
+	if err := meta.ValidatePublish(); err != nil {
+		return inputs, err
+	}
+	if err := validateVisuals(meta); err != nil {
 		return inputs, err
 	}
 	if err := inputs.addFile("plugin.yaml", data); err != nil {
@@ -194,15 +193,21 @@ func readPackageInput(root *os.Root, name string, limit int) ([]byte, error) {
 	return data, nil
 }
 
-func withManifestVersion(doc *yaml.Node, version string) ([]byte, error) {
+// withManifestVersion rewrites the version of a manifest that Load accepted,
+// keeping the author's comments and order.
+func withManifestVersion(data []byte, version string) ([]byte, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
 	mapping := doc.Content[0]
 	for i := 0; i < len(mapping.Content); i += 2 {
 		if mapping.Content[i].Value == "version" {
 			node := mapping.Content[i+1]
 			node.Kind, node.Tag, node.Value, node.Alias = yaml.ScalarNode, "!!str", version, nil
-			return yaml.Marshal(doc)
+			return yaml.Marshal(&doc)
 		}
 	}
 	mapping.Content = append(mapping.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: "version"}, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: version})
-	return yaml.Marshal(doc)
+	return yaml.Marshal(&doc)
 }

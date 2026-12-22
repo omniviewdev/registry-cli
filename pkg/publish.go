@@ -15,7 +15,6 @@ import (
 
 	"github.com/omniviewdev/plugin-sdk/pkg/config"
 	regclient "github.com/omniviewdev/registry"
-	"github.com/omniviewdev/registry-cli/pkg/types"
 )
 
 const maxThemeArchiveBytes = 72 << 20
@@ -30,15 +29,15 @@ type SubmitThemeOptions struct {
 	APIKey    string
 }
 
-// SubmitTheme sends the same data archive for all targets. Only the marketplace
+// SubmitTheme publishes the same data archive for all targets. Only the registry
 // worker's validation and signed approval can make the submission available.
 func SubmitTheme(ctx context.Context, opts SubmitThemeOptions) (*regclient.Submission, error) {
-	base, err := marketplaceURL(opts.Registry)
+	base, err := registryURL(opts.Registry)
 	if err != nil || base.RawQuery != "" || base.ForceQuery {
 		return nil, errors.New("registry must be an HTTPS API URL or an HTTP loopback URL without credentials or a query")
 	}
 	if !publisherSlug.MatchString(opts.Publisher) {
-		return nil, errors.New("publisher must be a marketplace slug of 3–40 lowercase letters, digits or hyphens")
+		return nil, errors.New("publisher must be a registry slug of 3–40 lowercase letters, digits or hyphens")
 	}
 	if opts.APIKey == "" {
 		return nil, errors.New("set OMNIVIEW_MARKETPLACE_API_KEY to a publisher key with the publish scope")
@@ -59,11 +58,11 @@ func SubmitTheme(ctx context.Context, opts SubmitThemeOptions) (*regclient.Submi
 	if err := readArchiveManifest(file, maxThemeArchiveBytes, metadata.Load); err != nil {
 		return nil, fmt.Errorf("read archived plugin.yaml: %w", err)
 	}
-	if !types.IsPortableTheme(metadata.Capabilities) {
+	if !metadata.IsThemeBundle() {
 		return nil, errors.New("expected a data-only archive declaring themes, optionally with visuals")
 	}
-	if strings.TrimSpace(metadata.ID) == "" || strings.TrimSpace(metadata.Version) == "" {
-		return nil, errors.New("archived plugin.yaml must declare a plugin ID and version")
+	if strings.TrimSpace(metadata.Version) == "" {
+		return nil, errors.New("archived plugin.yaml must declare a version")
 	}
 
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -73,7 +72,7 @@ func SubmitTheme(ctx context.Context, opts SubmitThemeOptions) (*regclient.Submi
 		PluginID: metadata.ID, Version: metadata.Version,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("create marketplace submission: %w", err)
+		return nil, fmt.Errorf("create registry submission: %w", err)
 	}
 	architectures := []string{"darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64", "windows_amd64", "windows_arm64"}
 	urls, err := client.GenerateUploadURLs(ctx, submission.ID, architectures)
@@ -93,19 +92,19 @@ func SubmitTheme(ctx context.Context, opts SubmitThemeOptions) (*regclient.Submi
 	return result, nil
 }
 
-func marketplaceURL(address string) (*url.URL, error) {
+func registryURL(address string) (*url.URL, error) {
 	u, err := url.Parse(address)
 	if err != nil || u.User != nil || u.Fragment != "" || u.Hostname() == "" {
-		return nil, errors.New("invalid marketplace URL")
+		return nil, errors.New("invalid registry URL")
 	}
 	if u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback())) {
-		return nil, errors.New("marketplace URLs require HTTPS except on loopback")
+		return nil, errors.New("registry URLs require HTTPS except on loopback")
 	}
 	return u, nil
 }
 
 func uploadThemeArchive(ctx context.Context, client *http.Client, address string, archive *os.File, size int64) error {
-	u, err := marketplaceURL(address)
+	u, err := registryURL(address)
 	if err != nil {
 		return err
 	}

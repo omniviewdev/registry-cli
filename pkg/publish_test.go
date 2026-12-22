@@ -41,7 +41,7 @@ func TestSubmitThemeUploadsOnePortableArchive(t *testing.T) {
 		}))
 		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodPost || r.Header.Get("X-API-Key") != "local-test-key" {
-				t.Error("missing scoped marketplace credentials")
+				t.Error("missing scoped registry credentials")
 			}
 			var result any
 			switch r.URL.Path {
@@ -69,7 +69,7 @@ func TestSubmitThemeUploadsOnePortableArchive(t *testing.T) {
 				mu.Unlock()
 				result = map[string]string{"id": "theme-draft", "status": "pending"}
 			default:
-				t.Errorf("unexpected marketplace route %s", r.URL.Path)
+				t.Errorf("unexpected registry route %s", r.URL.Path)
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
@@ -94,12 +94,13 @@ func TestSubmitThemeUploadsOnePortableArchive(t *testing.T) {
 
 func TestSubmitThemeRejectsInvalidManifestBeforeCreatingDraft(t *testing.T) {
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("made a marketplace request with invalid metadata: %s %s", r.Method, r.URL.Path)
+		t.Errorf("made a registry request with invalid metadata: %s %s", r.Method, r.URL.Path)
 		w.WriteHeader(http.StatusBadRequest)
 	}))
 	defer api.Close()
 	for _, tc := range []struct{ name, manifest, want string }{
 		{"retired branding", themeManifest + "theme: {}\n", `renamed to "accent"`},
+		{"id rule", strings.Replace(themeManifest, "id: arctic", "id: arctic_night", 1), "plugin.yaml: id: "},
 		{"empty family list", strings.Replace(themeManifest, "[themes/arctic.theme.json]", "[]", 1), "non-empty themes.families"},
 		{"code capability", strings.Replace(themeManifest, "[themes]", "[themes, ui]", 1), "expected a data-only archive"},
 	} {

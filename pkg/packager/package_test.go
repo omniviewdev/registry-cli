@@ -94,7 +94,7 @@ func TestPackageRejectsInvalidRoleDeclarations(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	for _, tc := range []struct{ name, roles, want string }{
 		{"unknown base", "roles: [{id: ice, derive: invented-role}]\n", `role "ice" derive must name a built-in color role`},
-		{"unknown member", "roles: [{id: ice, derive: accent, script: x}]\n", `unknown role field "script"`},
+		{"unknown member", "roles: [{id: ice, derive: accent, script: x}]\n", `unknown key "script" (at roles[0].script)`},
 		{"null roles", "roles: null\n", "roles must be a list"},
 		{"invalid default", "roles: [{id: ice, derive: accent, default: {dark: blue}}]\n", "default.dark requires a 6- or 8-digit hex literal"},
 	} {
@@ -164,6 +164,35 @@ func TestCompoundPackageRejectsInvalidVisualInputs(t *testing.T) {
 	}
 }
 
+// The archived manifest is the stamped one, so both reads apply the SDK's rules.
+func TestPackageAppliesManifestRulesToStampedThemePacks(t *testing.T) {
+	const declaration = "capabilities: [themes]\n" + themesDeclaration
+	for _, tc := range []struct{ name, manifest, want string }{
+		{"unknown key", publishManifest + declaration + "sparkle: private-value\n", `unknown key "sparkle"`},
+		{"id rule", strings.Replace(publishManifest, "id: arctic", "id: private_value", 1) + declaration, "plugin.yaml: id: "},
+		{"mistyped value", publishManifest + declaration + "tags: private-value\n", "cannot unmarshal field"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writePluginFixture(t, dir, map[string]string{"plugin.yaml": tc.manifest, arcticFamilyPath: arcticFamilyJSON})
+			_, err := RunPackCommand(PackOpts{PluginDir: dir, OutDir: "release", Version: "1.1.0"})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("package error = %v, want %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "private") {
+				t.Fatalf("package error echoes a manifest value: %v", err)
+			}
+		})
+	}
+}
+
+func TestPackageNamesMissingPublishKeys(t *testing.T) {
+	dir := t.TempDir()
+	manifest := strings.Replace(publishManifest, "website: https://example.test\n", "", 1)
+	writeTestFile(t, filepath.Join(dir, "plugin.yaml"), manifest+"capabilities: [ui]\n")
+	assertPackageRejection(t, dir, "plugin.yaml: missing required keys: website")
+}
+
 func assertPackageRejection(t *testing.T, dir, want string) {
 	t.Helper()
 	_, err := RunPackCommand(PackOpts{PluginDir: dir, OutDir: "release", Clean: true})
@@ -208,9 +237,9 @@ func TestPackageFailsWhenNoBuildSucceeds(t *testing.T) {
 
 func TestThemePackageRejectsInvalidManifest(t *testing.T) {
 	for _, tc := range []struct{ name, contents, want string }{
-		{"empty", "# No manifest\n", "YAML mapping"},
-		{"sequence", "- id: arctic\n", "YAML mapping"},
-		{"extra document", publishManifest + "---\nid: other\n", "exactly one YAML document"},
+		{"empty", "# No manifest\n", "must be a mapping"},
+		{"sequence", "- id: arctic\n", "must be a mapping"},
+		{"extra document", publishManifest + "---\nid: other\n", "unexpected second YAML document"},
 		{"oversized", "#" + strings.Repeat("x", 256<<10), "exceeds 262144 bytes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
