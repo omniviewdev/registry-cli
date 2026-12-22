@@ -14,6 +14,7 @@ import (
 
 	"github.com/omniviewdev/plugin-sdk/pkg/config"
 	"github.com/omniviewdev/registry-cli/pkg/types"
+	"golang.org/x/text/cases"
 )
 
 // ReleaseMetadata checks every requested archive before upload: its members,
@@ -120,81 +121,107 @@ func archiveMetadata(name string) (types.PluginMeta, error) {
 	}
 	defer file.Close()
 	var themeBundle bool
-	expanded, err := readArchiveManifest(file, types.MaxArchiveBytes, func(r io.Reader) (err error) {
+	err = readArchiveManifest(file, types.MaxArchiveBytes, func(r io.Reader) (bool, error) {
+		var err error
 		metadata, themeBundle, err = releaseManifest(r)
-		return err
+		return themeBundle, err
 	})
-	if err == nil && themeBundle && max(compressed, expanded) > types.MaxDataArchiveBytes {
+	if err == nil && themeBundle && compressed > types.MaxDataArchiveBytes {
 		err = fmt.Errorf("theme bundle exceeds %d bytes", types.MaxDataArchiveBytes)
 	}
 	return metadata, err
 }
 
-// readArchiveManifest passes the only root manifest to read and returns the sum
-// of the member sizes. It refuses an archive that must not be published: one
-// that expands past limit bytes or holds more than types.MaxDataFiles members,
-// a member path that leaves the archive, and anything but files and
-// directories. Nothing is extracted.
-func readArchiveManifest(archive io.Reader, limit int64, read func(io.Reader) error) (int64, error) {
+// readArchiveManifest passes the only root manifest to read, which reports
+// whether the archive is a theme bundle. It refuses an archive that must not be
+// published: more than types.MaxDataFiles members, a member path that leaves
+// the archive or that a case-insensitive host takes for an earlier one, and
+// anything but files and directories. Nothing is extracted.
+//
+// The expanded stream, headers and padding included, keeps to
+// types.MaxDataArchiveBytes until the manifest is read, and for a theme bundle
+// to its end. Any other archive then gets limit, which is not the smaller one.
+func readArchiveManifest(archive io.Reader, limit int64, read func(io.Reader) (themeBundle bool, err error)) error {
 	gz, err := gzip.NewReader(archive)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer gz.Close()
-	stream := &io.LimitedReader{R: gz, N: limit + 1}
+	budget := int64(types.MaxDataArchiveBytes)
+	stream := &io.LimitedReader{R: gz, N: budget + 1}
 	tr := tar.NewReader(stream)
-	tooLarge := fmt.Errorf("expanded archive exceeds %d bytes", limit)
 	found := false
+	tooLarge := func() error {
+		if !found && budget < limit {
+			return fmt.Errorf("plugin.yaml must come within the first %d bytes of the expanded archive", budget)
+		}
+		return fmt.Errorf("expanded archive exceeds %d bytes", budget)
+	}
+	fold := cases.Fold()
+	paths := make(map[string]struct{})
 	var size int64
 	for members := 1; ; members++ {
 		hdr, err := tr.Next()
 		if stream.N == 0 {
-			return 0, tooLarge
+			return tooLarge()
 		}
 		if err == io.EOF {
 			if !found {
-				return 0, fmt.Errorf("missing plugin.yaml")
+				return fmt.Errorf("missing plugin.yaml")
 			}
-			return size, nil
+			return nil
 		}
 		if err != nil {
-			return 0, err
+			return err
 		}
 		if members > types.MaxDataFiles {
-			return 0, fmt.Errorf("archive has more than %d members", types.MaxDataFiles)
+			return fmt.Errorf("archive has more than %d members", types.MaxDataFiles)
 		}
 		// The host also runs on Windows, where a backslash separates segments.
 		name := strings.ReplaceAll(hdr.Name, `\`, "/")
 		if leavesArchive(name) {
-			return 0, fmt.Errorf("archive member %s: path leaves the archive", quoted(hdr.Name))
+			return fmt.Errorf("archive member %s: path leaves the archive", quoted(hdr.Name))
 		}
 		switch hdr.Typeflag {
-		case tar.TypeReg, tar.TypeDir, tar.TypeXGlobalHeader:
+		case tar.TypeXGlobalHeader:
+			continue // Metadata of the stream, not a file.
+		case tar.TypeReg, tar.TypeDir:
 		default:
-			return 0, fmt.Errorf("archive member %s is not a regular file or directory", quoted(hdr.Name))
+			return fmt.Errorf("archive member %s is not a regular file or directory", quoted(hdr.Name))
 		}
 		// A sparse member can claim more than the stream carries.
-		if hdr.Size > limit-size {
-			return 0, tooLarge
+		if hdr.Size > budget-size {
+			return tooLarge()
 		}
 		size += hdr.Size
-		// Every spelling the host would extract over the manifest counts.
-		if path.Clean(name) != "plugin.yaml" {
+		// Every spelling the host would extract over an earlier member counts.
+		name = path.Clean(name)
+		key := fold.String(name)
+		if _, duplicate := paths[key]; duplicate {
+			if key == "plugin.yaml" {
+				return fmt.Errorf("duplicate plugin.yaml in archive")
+			}
+			return fmt.Errorf("archive member %s repeats the path of an earlier member", quoted(hdr.Name))
+		}
+		paths[key] = struct{}{}
+		if name != "plugin.yaml" {
 			continue
 		}
-		if found {
-			return 0, fmt.Errorf("duplicate plugin.yaml in archive")
-		}
 		if hdr.Typeflag != tar.TypeReg {
-			return 0, fmt.Errorf("plugin.yaml is not a regular file")
+			return fmt.Errorf("plugin.yaml is not a regular file")
 		}
 		if hdr.Size > types.MaxManifestBytes {
-			return 0, fmt.Errorf("manifest exceeds %d bytes", types.MaxManifestBytes)
+			return fmt.Errorf("manifest exceeds %d bytes", types.MaxManifestBytes)
 		}
-		if err := read(tr); err != nil {
-			return 0, err
+		themeBundle, err := read(tr)
+		if err != nil {
+			return err
 		}
 		found = true
+		if !themeBundle {
+			stream.N += limit - budget
+			budget = limit
+		}
 	}
 }
 

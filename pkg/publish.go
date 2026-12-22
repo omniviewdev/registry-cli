@@ -47,7 +47,9 @@ func SubmitTheme(ctx context.Context, opts SubmitThemeOptions) (*regclient.Submi
 	}
 	defer file.Close()
 	var metadata config.PluginMeta
-	if _, err := readArchiveManifest(file, types.MaxDataArchiveBytes, metadata.Load); err != nil {
+	// Only a theme bundle may be submitted, so the whole archive keeps its bound.
+	load := func(r io.Reader) (bool, error) { return true, metadata.Load(r) }
+	if err := readArchiveManifest(file, types.MaxDataArchiveBytes, load); err != nil {
 		return nil, fmt.Errorf("read archived plugin.yaml: %w", err)
 	}
 	if !metadata.IsThemeBundle() {

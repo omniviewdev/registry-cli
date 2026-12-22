@@ -371,6 +371,10 @@ func testMixedBuild(t *testing.T, declaration string, dataFiles map[string]strin
 		if err != nil {
 			t.Fatal(err)
 		}
+		// publish reads the manifest before it allows a large archive.
+		if len(files) == 0 && h.Name != "plugin.yaml" {
+			t.Fatalf("first archive member is %q, want the manifest", h.Name)
+		}
 		body, err := io.ReadAll(tr)
 		if err != nil {
 			t.Fatal(err)

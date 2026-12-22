@@ -11,6 +11,7 @@ require (
 	github.com/omniviewdev/registry v0.3.2-0.20261204005358-d06e38c9d9cc
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/viper v1.20.1
+	golang.org/x/text v0.43.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
@@ -43,5 +44,4 @@ require (
 	github.com/subosito/gotenv v1.6.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
-	golang.org/x/text v0.43.0 // indirect
 )

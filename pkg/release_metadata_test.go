@@ -101,7 +101,15 @@ func TestReleaseMetadataRefusesArchives(t *testing.T) {
 		{"hard link", extra(tar.Header{Name: "assets/link", Typeflag: tar.TypeLink, Linkname: "plugin.yaml"}), "not a regular file or directory"},
 		{"member count", crowded, "more than 4096 members"},
 		{"expanded size", []member{manifest, {header: tar.Header{Name: "bin/plugin", Size: 2 << 30}}}, "expanded archive exceeds 1073741824 bytes"},
-		{"theme expanded size", []member{manifestMember(theme), {header: tar.Header{Name: "themes/a.theme.json"}, body: strings.Repeat("x", 73<<20)}}, "theme bundle exceeds 75497472 bytes"},
+		{"theme expanded size", []member{manifestMember(theme), {header: tar.Header{Name: "themes/a.theme.json"}, body: strings.Repeat("x", 73<<20)}}, "expanded archive exceeds 75497472 bytes"},
+		// The payloads fit the theme bound; with headers and padding the stream does not.
+		{"theme stream size", []member{manifestMember(theme), {header: tar.Header{Name: "themes/a.theme.json"}, body: strings.Repeat("x", 72<<20-512)}}, "expanded archive exceeds 75497472 bytes"},
+		{"theme claimed size", []member{manifestMember(theme), {header: tar.Header{Name: "themes/a.theme.json", Size: 100 << 20}}}, "expanded archive exceeds 75497472 bytes"},
+		{"late manifest", []member{{header: tar.Header{Name: "bin/plugin"}, body: strings.Repeat("x", 73<<20)}, manifest}, "plugin.yaml must come within the first 75497472 bytes"},
+		{"manifest case alias", []member{manifest, {header: tar.Header{Name: "PLUGIN.YAML"}, body: "id: other\n"}}, "duplicate plugin.yaml"},
+		{"manifest case alias first", []member{{header: tar.Header{Name: "./Plugin.Yaml"}, body: "id: other\n"}, manifest}, "duplicate plugin.yaml"},
+		{"member case alias", []member{manifest, {header: tar.Header{Name: "bin/plugin"}}, {header: tar.Header{Name: "Bin/Plugin"}}}, "repeats the path of an earlier member"},
+		{"full case fold alias", []member{manifest, {header: tar.Header{Name: "assets/strasse.js"}}, {header: tar.Header{Name: "assets/straße.js"}}}, "repeats the path of an earlier member"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := ReleaseMetadata(releaseOptions(writeArchive(t, tc.members...)))
@@ -109,6 +117,13 @@ func TestReleaseMetadataRefusesArchives(t *testing.T) {
 				t.Fatalf("release error = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestReleaseMetadataAcceptsLargeCodeArchive(t *testing.T) {
+	path := writeArchive(t, manifestMember(codeManifest), member{header: tar.Header{Name: "bin/plugin"}, body: strings.Repeat("x", 73<<20)})
+	if _, err := ReleaseMetadata(releaseOptions(path)); err != nil {
+		t.Fatal(err)
 	}
 }
 
