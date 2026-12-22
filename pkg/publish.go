@@ -15,9 +15,8 @@ import (
 
 	"github.com/omniviewdev/plugin-sdk/pkg/config"
 	regclient "github.com/omniviewdev/registry"
+	"github.com/omniviewdev/registry-cli/pkg/types"
 )
-
-const maxThemeArchiveBytes = 72 << 20
 
 var publisherSlug = regexp.MustCompile(`^[a-z0-9-]{3,40}$`)
 
@@ -42,20 +41,13 @@ func SubmitTheme(ctx context.Context, opts SubmitThemeOptions) (*regclient.Submi
 	if opts.APIKey == "" {
 		return nil, errors.New("set OMNIVIEW_MARKETPLACE_API_KEY to a publisher key with the publish scope")
 	}
-	file, err := os.Open(opts.Archive)
+	file, size, err := openArchive(opts.Archive, types.MaxDataArchiveBytes)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxThemeArchiveBytes {
-		return nil, errors.New("expected a regular theme archive of at most 72 MiB")
-	}
 	var metadata config.PluginMeta
-	if err := readArchiveManifest(file, maxThemeArchiveBytes, metadata.Load); err != nil {
+	if _, err := readArchiveManifest(file, types.MaxDataArchiveBytes, metadata.Load); err != nil {
 		return nil, fmt.Errorf("read archived plugin.yaml: %w", err)
 	}
 	if !metadata.IsThemeBundle() {
@@ -72,24 +64,37 @@ func SubmitTheme(ctx context.Context, opts SubmitThemeOptions) (*regclient.Submi
 		PluginID: metadata.ID, Version: metadata.Version,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("create registry submission: %w", err)
+		return nil, registryError(ctx, "create registry submission", err)
 	}
 	architectures := []string{"darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64", "windows_amd64", "windows_arm64"}
 	urls, err := client.GenerateUploadURLs(ctx, submission.ID, architectures)
 	if err != nil {
-		return nil, fmt.Errorf("submission %s: generate upload URLs: %w", submission.ID, err)
+		return nil, registryError(ctx, fmt.Sprintf("submission %s: generate upload URLs", submission.ID), err)
 	}
 	upload := &http.Client{Timeout: 2 * time.Minute, CheckRedirect: noRedirect}
 	for _, arch := range architectures {
-		if err := uploadThemeArchive(ctx, upload, urls.URLs[arch], file, info.Size()); err != nil {
+		if err := uploadThemeArchive(ctx, upload, urls.URLs[arch], file, size); err != nil {
 			return nil, fmt.Errorf("submission %s: upload %s: %w", submission.ID, arch, err)
 		}
 	}
 	result, err := client.SubmitForReview(ctx, submission.ID)
 	if err != nil {
-		return nil, fmt.Errorf("submit %s for validation: %w", submission.ID, err)
+		return nil, registryError(ctx, fmt.Sprintf("submit %s for validation", submission.ID), err)
 	}
 	return result, nil
+}
+
+// registryError names the failed call and, for a refusal, its HTTP status. The
+// response text is dropped: it can reflect the publisher key.
+func registryError(ctx context.Context, operation string, err error) error {
+	var refused *regclient.APIError
+	switch {
+	case errors.As(err, &refused):
+		return fmt.Errorf("%s: registry returned HTTP %d", operation, refused.StatusCode)
+	case ctx.Err() != nil:
+		return fmt.Errorf("%s: %w", operation, ctx.Err())
+	}
+	return fmt.Errorf("%s: request failed", operation)
 }
 
 func registryURL(address string) (*url.URL, error) {

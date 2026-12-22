@@ -157,7 +157,7 @@ themes:
 	}
 	archivePath := filepath.Join(pluginDir, "release", "darwin_amd64.tar.gz")
 	wrongVersion := types.PublishOpts{Plugin: "arctic", Version: "1.0.0", DarwinAMD64: archivePath}
-	if err := publishRelease(t.Context(), wrongVersion); err == nil || !strings.Contains(err.Error(), "archive declares") {
+	if err := publishRelease(t.Context(), wrongVersion); err == nil || !strings.Contains(err.Error(), "plugin.yaml version is") {
 		t.Fatalf("standalone publish accepted a mismatched version: %v", err)
 	}
 	wrongVersion.Version = "1.1.0"

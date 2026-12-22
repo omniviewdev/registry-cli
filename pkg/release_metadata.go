@@ -2,17 +2,23 @@ package pkg
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"reflect"
+	"strconv"
+	"strings"
 
+	"github.com/omniviewdev/plugin-sdk/pkg/config"
 	"github.com/omniviewdev/registry-cli/pkg/types"
 )
 
-// ReleaseMetadata checks every requested archive before upload. The archive,
-// not a mutable source manifest, supplies the indexed metadata.
+// ReleaseMetadata checks every requested archive before upload: its members,
+// and its manifest under the SDK's publish rules. The archive, not a mutable
+// source manifest, supplies the indexed metadata.
 func ReleaseMetadata(opts types.PublishOpts) (types.PluginMeta, error) {
 	var metadata types.PluginMeta
 	releases := opts.ToReleases()
@@ -22,10 +28,13 @@ func ReleaseMetadata(opts types.PublishOpts) (types.PluginMeta, error) {
 	for i, release := range releases {
 		candidate, err := archiveMetadata(release.Path)
 		if err != nil {
-			return metadata, fmt.Errorf("read plugin.yaml in %s archive %q: %w", release.OSArch(), release.Path, err)
+			return metadata, fmt.Errorf("%s archive %q: %w", release.OSArch(), release.Path, err)
 		}
-		if candidate.ID != opts.Plugin || candidate.Version != opts.Version {
-			return metadata, fmt.Errorf("%s archive declares %q version %q, want %q version %q", release.OSArch(), candidate.ID, candidate.Version, opts.Plugin, opts.Version)
+		if candidate.ID != opts.Plugin {
+			return metadata, fmt.Errorf("%s archive: plugin.yaml id is %s, the command names %s", release.OSArch(), quoted(candidate.ID), quoted(opts.Plugin))
+		}
+		if candidate.Version != opts.Version {
+			return metadata, fmt.Errorf("%s archive: plugin.yaml version is %s, the command names %s", release.OSArch(), quoted(candidate.Version), quoted(opts.Version))
 		}
 		if i == 0 {
 			metadata = candidate
@@ -34,73 +43,169 @@ func ReleaseMetadata(opts types.PublishOpts) (types.PluginMeta, error) {
 		}
 	}
 	if opts.MetadataPath != "" {
-		explicit, err := types.LoadMetadata(opts.MetadataPath)
+		explicit, err := fileMetadata(opts.MetadataPath)
 		if err != nil {
 			return metadata, fmt.Errorf("read --metadata %q: %w", opts.MetadataPath, err)
 		}
 		if !reflect.DeepEqual(metadata, explicit) {
-			return metadata, fmt.Errorf("--metadata %q does not match archived plugin.yaml (archive: %q version %q; metadata file: %q version %q)", opts.MetadataPath, metadata.ID, metadata.Version, explicit.ID, explicit.Version)
+			return metadata, fmt.Errorf("--metadata %q does not match archived plugin.yaml", opts.MetadataPath)
 		}
 	}
 	return metadata, nil
 }
 
-func archiveMetadata(path string) (types.PluginMeta, error) {
-	file, err := os.Open(path)
+// quoted shows author data that the author needs to act on: escaped, and at
+// most 64 bytes.
+func quoted(value string) string {
+	q := strconv.QuoteToASCII(value)
+	if len(q) > 64 {
+		q = q[:60] + `..."`
+	}
+	return q
+}
+
+// releaseManifest holds a manifest to the SDK's publish rules and returns the
+// index record of the same bytes, and whether it is a theme bundle.
+func releaseManifest(r io.Reader) (record types.PluginMeta, themeBundle bool, err error) {
+	data, err := io.ReadAll(io.LimitReader(r, types.MaxManifestBytes+1))
+	if err != nil {
+		return record, false, err
+	}
+	if len(data) > types.MaxManifestBytes {
+		return record, false, fmt.Errorf("manifest exceeds %d bytes", types.MaxManifestBytes)
+	}
+	var manifest config.PluginMeta
+	if err := manifest.Load(bytes.NewReader(data)); err != nil {
+		return record, false, err
+	}
+	if err := manifest.ValidatePublish(); err != nil {
+		return record, false, err
+	}
+	err = record.Load(bytes.NewReader(data))
+	return record, manifest.IsThemeBundle(), err
+}
+
+func fileMetadata(name string) (types.PluginMeta, error) {
+	file, err := os.Open(name)
 	if err != nil {
 		return types.PluginMeta{}, err
 	}
 	defer file.Close()
-	var metadata types.PluginMeta
-	err = readArchiveManifest(file, 0, metadata.Load)
+	metadata, _, err := releaseManifest(file)
 	return metadata, err
 }
 
-// readArchiveManifest passes the only root manifest to read. A nonzero
-// expandedLimit caps the decompressed stream, including other tar members.
-func readArchiveManifest(archive io.Reader, expandedLimit int64, read func(io.Reader) error) error {
+// openArchive opens a regular file of at most limit compressed bytes.
+func openArchive(name string, limit int64) (*os.File, int64, error) {
+	file, err := os.Open(name)
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err := file.Stat()
+	if err == nil && (!info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > limit) {
+		err = fmt.Errorf("expected an archive that is a regular file of at most %d bytes", limit)
+	}
+	if err != nil {
+		file.Close()
+		return nil, 0, err
+	}
+	return file, info.Size(), nil
+}
+
+func archiveMetadata(name string) (types.PluginMeta, error) {
+	var metadata types.PluginMeta
+	file, compressed, err := openArchive(name, types.MaxArchiveBytes)
+	if err != nil {
+		return metadata, err
+	}
+	defer file.Close()
+	var themeBundle bool
+	expanded, err := readArchiveManifest(file, types.MaxArchiveBytes, func(r io.Reader) (err error) {
+		metadata, themeBundle, err = releaseManifest(r)
+		return err
+	})
+	if err == nil && themeBundle && max(compressed, expanded) > types.MaxDataArchiveBytes {
+		err = fmt.Errorf("theme bundle exceeds %d bytes", types.MaxDataArchiveBytes)
+	}
+	return metadata, err
+}
+
+// readArchiveManifest passes the only root manifest to read and returns the sum
+// of the member sizes. It refuses an archive that must not be published: one
+// that expands past limit bytes or holds more than types.MaxDataFiles members,
+// a member path that leaves the archive, and anything but files and
+// directories. Nothing is extracted.
+func readArchiveManifest(archive io.Reader, limit int64, read func(io.Reader) error) (int64, error) {
 	gz, err := gzip.NewReader(archive)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer gz.Close()
-	var source io.Reader = gz
-	var limit *io.LimitedReader
-	if expandedLimit > 0 {
-		limit = &io.LimitedReader{R: gz, N: expandedLimit + 1}
-		source = limit
-	}
-	tr := tar.NewReader(source)
+	stream := &io.LimitedReader{R: gz, N: limit + 1}
+	tr := tar.NewReader(stream)
+	tooLarge := fmt.Errorf("expanded archive exceeds %d bytes", limit)
 	found := false
-	for {
+	var size int64
+	for members := 1; ; members++ {
 		hdr, err := tr.Next()
-		if limit != nil && limit.N == 0 {
-			return fmt.Errorf("expanded archive exceeds %d bytes", expandedLimit)
+		if stream.N == 0 {
+			return 0, tooLarge
 		}
 		if err == io.EOF {
 			if !found {
-				return fmt.Errorf("missing plugin.yaml")
+				return 0, fmt.Errorf("missing plugin.yaml")
 			}
-			return nil
+			return size, nil
 		}
 		if err != nil {
-			return err
+			return 0, err
 		}
-		if hdr.Name != "plugin.yaml" && hdr.Name != "./plugin.yaml" {
+		if members > types.MaxDataFiles {
+			return 0, fmt.Errorf("archive has more than %d members", types.MaxDataFiles)
+		}
+		// The host also runs on Windows, where a backslash separates segments.
+		name := strings.ReplaceAll(hdr.Name, `\`, "/")
+		if leavesArchive(name) {
+			return 0, fmt.Errorf("archive member %s: path leaves the archive", quoted(hdr.Name))
+		}
+		switch hdr.Typeflag {
+		case tar.TypeReg, tar.TypeDir, tar.TypeXGlobalHeader:
+		default:
+			return 0, fmt.Errorf("archive member %s is not a regular file or directory", quoted(hdr.Name))
+		}
+		// A sparse member can claim more than the stream carries.
+		if hdr.Size > limit-size {
+			return 0, tooLarge
+		}
+		size += hdr.Size
+		// Every spelling the host would extract over the manifest counts.
+		if path.Clean(name) != "plugin.yaml" {
 			continue
 		}
 		if found {
-			return fmt.Errorf("duplicate plugin.yaml in archive")
+			return 0, fmt.Errorf("duplicate plugin.yaml in archive")
 		}
 		if hdr.Typeflag != tar.TypeReg {
-			return fmt.Errorf("plugin.yaml is not a regular file")
+			return 0, fmt.Errorf("plugin.yaml is not a regular file")
 		}
 		if hdr.Size > types.MaxManifestBytes {
-			return fmt.Errorf("manifest exceeds %d bytes", types.MaxManifestBytes)
+			return 0, fmt.Errorf("manifest exceeds %d bytes", types.MaxManifestBytes)
 		}
 		if err := read(tr); err != nil {
-			return err
+			return 0, err
 		}
 		found = true
 	}
+}
+
+func leavesArchive(name string) bool {
+	if path.IsAbs(name) || len(name) > 1 && name[1] == ':' {
+		return true
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if part == ".." {
+			return true
+		}
+	}
+	return false
 }

@@ -4,12 +4,22 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"os"
 
 	"gopkg.in/yaml.v3"
 )
 
 const MaxManifestBytes = 256 << 10
+
+// Bounds on a package archive. A data package keeps the first two; a code
+// archive carries binaries and is bounded by what the host extracts.
+const (
+	// MaxDataFiles bounds the files of a data package and the members of any archive.
+	MaxDataFiles = 4096
+	// MaxDataArchiveBytes bounds a theme bundle, compressed and expanded.
+	MaxDataArchiveBytes = 72 << 20
+	// MaxArchiveBytes is the host's MaxPluginSize.
+	MaxArchiveBytes = 1 << 30
+)
 
 // ReadManifest accepts exactly one YAML document rooted in a mapping.
 func ReadManifest(r io.Reader) ([]byte, *yaml.Node, error) {
@@ -35,15 +45,4 @@ func ReadManifest(r io.Reader) ([]byte, *yaml.Node, error) {
 		return nil, nil, fmt.Errorf("manifest must contain exactly one YAML document")
 	}
 	return data, &doc, nil
-}
-
-func LoadMetadata(path string) (PluginMeta, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return PluginMeta{}, err
-	}
-	defer file.Close()
-	var meta PluginMeta
-	err = meta.Load(file)
-	return meta, err
 }

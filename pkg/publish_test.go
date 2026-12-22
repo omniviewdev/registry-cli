@@ -116,6 +116,44 @@ func TestSubmitThemeRejectsInvalidManifestBeforeCreatingDraft(t *testing.T) {
 	}
 }
 
+func TestSubmitThemeKeepsRegistryResponseTextOutOfErrors(t *testing.T) {
+	file, _ := writeThemeArchive(t, themeManifest)
+	for _, failing := range []string{"/submissions", "/upload-urls", "/submit"} {
+		t.Run(failing, func(t *testing.T) {
+			storage := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+			defer storage.Close()
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, failing) {
+					w.WriteHeader(http.StatusForbidden)
+					io.WriteString(w, `{"message":"rejected key `+r.Header.Get("X-API-Key")+`"}`)
+					return
+				}
+				var result any = map[string]string{"id": "theme-draft"}
+				if strings.HasSuffix(r.URL.Path, "/upload-urls") {
+					urls := make(map[string]string)
+					for _, arch := range []string{"darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64", "windows_amd64", "windows_arm64"} {
+						urls[arch] = storage.URL + "/" + arch
+					}
+					result = map[string]any{"urls": urls}
+				}
+				if err := json.NewEncoder(w).Encode(map[string]any{"success": true, "data": result}); err != nil {
+					t.Error(err)
+				}
+			}))
+			defer api.Close()
+			_, err := SubmitTheme(t.Context(), SubmitThemeOptions{
+				Archive: file, Registry: api.URL, Publisher: "local-publisher", APIKey: "local-test-key",
+			})
+			if err == nil || !strings.Contains(err.Error(), "HTTP 403") {
+				t.Fatalf("submission error = %v, want the HTTP status", err)
+			}
+			if strings.Contains(err.Error(), "local-test-key") || strings.Contains(err.Error(), "rejected key") {
+				t.Fatalf("submission error passes the response through: %v", err)
+			}
+		})
+	}
+}
+
 func writeThemeArchive(t *testing.T, manifest string) (string, []byte) {
 	t.Helper()
 	const family = `{"schema":"omniview.theme/v1","contract":3,"id":"arctic","name":"Arctic","variants":[{"id":"night","name":"Arctic Night","scheme":"dark","extends":"builtin:void","colors":{"accent":"#486884","focus-ring":"#81A1C1","link":"#88C0D0","border-control":"#808A98","fg-secondary":"#98A4B0"}}]}`

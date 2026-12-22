@@ -1,0 +1,165 @@
+package pkg
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/omniviewdev/registry-cli/pkg/types"
+)
+
+const codeManifest = `id: arctic
+name: Arctic
+version: 1.0.0
+capabilities: [ui]
+description: An arctic plugin.
+repository: https://example.test/arctic
+website: https://example.test
+maintainers: [{name: Arctic Authors, email: authors@example.test}]
+`
+
+type member struct {
+	header tar.Header
+	body   string
+}
+
+func manifestMember(manifest string) member {
+	return member{header: tar.Header{Name: "plugin.yaml", Mode: 0644}, body: manifest}
+}
+
+// writeArchive writes members without closing the tar stream when a header
+// claims more bytes than it carries.
+func writeArchive(t *testing.T, members ...member) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "plugin.tar.gz")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	gz := gzip.NewWriter(file)
+	tw := tar.NewWriter(gz)
+	short := false
+	for _, m := range members {
+		header := m.header
+		if header.Typeflag == 0 {
+			header.Typeflag = tar.TypeReg
+		}
+		if header.Size == 0 {
+			header.Size = int64(len(m.body))
+		}
+		short = header.Size > int64(len(m.body))
+		if err := tw.WriteHeader(&header); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(tw, m.body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !short {
+		if err := tw.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func releaseOptions(archive string) types.PublishOpts {
+	return types.PublishOpts{Plugin: "arctic", Version: "1.0.0", DarwinAMD64: archive}
+}
+
+func TestReleaseMetadataRefusesArchives(t *testing.T) {
+	manifest := manifestMember(codeManifest)
+	extra := func(header tar.Header) []member { return []member{manifest, {header: header}} }
+	crowded := []member{manifest}
+	for i := range 4096 {
+		crowded = append(crowded, member{header: tar.Header{Name: "assets/" + strconv.Itoa(i)}})
+	}
+	const theme = "id: arctic\nversion: 1.0.0\ncapabilities: [themes]\nthemes: {families: [themes/a.theme.json]}\n"
+	for _, tc := range []struct {
+		name    string
+		members []member
+		want    string
+	}{
+		{"unknown key", []member{manifestMember(codeManifest + "sparkle: true\n")}, `unknown key "sparkle"`},
+		{"id rule", []member{manifestMember(strings.Replace(codeManifest, "id: arctic", "id: arc_tic", 1))}, "plugin.yaml: id: "},
+		{"publish key", []member{manifestMember(strings.Replace(codeManifest, "website: https://example.test\n", "", 1))}, "missing required keys: website"},
+		{"second manifest spelling", []member{manifest, {header: tar.Header{Name: ".//plugin.yaml"}, body: "id: other\n"}}, "duplicate plugin.yaml"},
+		{"absolute path", extra(tar.Header{Name: "/etc/profile"}), "path leaves the archive"},
+		{"parent segment", extra(tar.Header{Name: "assets/../../profile"}), "path leaves the archive"},
+		{"backslash parent", extra(tar.Header{Name: `assets\..\..\profile`}), "path leaves the archive"},
+		{"drive path", extra(tar.Header{Name: `C:\profile`}), "path leaves the archive"},
+		{"symlink", extra(tar.Header{Name: "assets/link", Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd"}), "not a regular file or directory"},
+		{"hard link", extra(tar.Header{Name: "assets/link", Typeflag: tar.TypeLink, Linkname: "plugin.yaml"}), "not a regular file or directory"},
+		{"member count", crowded, "more than 4096 members"},
+		{"expanded size", []member{manifest, {header: tar.Header{Name: "bin/plugin", Size: 2 << 30}}}, "expanded archive exceeds 1073741824 bytes"},
+		{"theme expanded size", []member{manifestMember(theme), {header: tar.Header{Name: "themes/a.theme.json"}, body: strings.Repeat("x", 73<<20)}}, "theme bundle exceeds 75497472 bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ReleaseMetadata(releaseOptions(writeArchive(t, tc.members...)))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("release error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestReleaseMetadataRefusesOversizedCompressedArchive(t *testing.T) {
+	path := writeArchive(t, manifestMember(codeManifest))
+	if err := os.Truncate(path, 1<<30+1); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ReleaseMetadata(releaseOptions(path))
+	if want := "regular file of at most 1073741824 bytes"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("release error = %v, want %q", err, want)
+	}
+}
+
+func TestReleaseMetadataAcceptsDirectoryMembers(t *testing.T) {
+	path := writeArchive(t,
+		member{header: tar.Header{Name: "./", Typeflag: tar.TypeDir, Mode: 0755}},
+		member{header: tar.Header{Name: "./plugin.yaml"}, body: codeManifest},
+		member{header: tar.Header{Name: "./assets/", Typeflag: tar.TypeDir, Mode: 0755}},
+	)
+	metadata, err := ReleaseMetadata(releaseOptions(path))
+	if err != nil || metadata.Name != "Arctic" {
+		t.Fatalf("release = %+v, %v", metadata, err)
+	}
+}
+
+func TestReleaseMetadataErrorsBoundAuthorData(t *testing.T) {
+	version := `"1.0.1\e[31m` + strings.Repeat("v", 200) + `"`
+	archive := writeArchive(t, manifestMember(strings.Replace(codeManifest, "version: 1.0.0", "version: "+version, 1)))
+	_, err := ReleaseMetadata(releaseOptions(archive))
+	if err == nil || !strings.Contains(err.Error(), `plugin.yaml version is "1.0.1\x1b[31m`) {
+		t.Fatalf("release error = %v", err)
+	}
+	if strings.Contains(err.Error(), "\x1b") || strings.Contains(err.Error(), strings.Repeat("v", 65)) {
+		t.Fatalf("release error shows unbounded or raw author data: %q", err)
+	}
+
+	for name, explicit := range map[string]string{
+		"different": strings.Replace(codeManifest, "version: 1.0.0", "version: private-value", 1),
+		"mistyped":  codeManifest + "tags: private-value\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts := releaseOptions(writeArchive(t, manifestMember(codeManifest)))
+			opts.MetadataPath = filepath.Join(t.TempDir(), "explicit.yaml")
+			if err := os.WriteFile(opts.MetadataPath, []byte(explicit), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := ReleaseMetadata(opts)
+			if err == nil || strings.Contains(err.Error(), "private") {
+				t.Fatalf("--metadata error = %v, want a value-free refusal", err)
+			}
+		})
+	}
+}
