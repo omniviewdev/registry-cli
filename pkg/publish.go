@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/omniviewdev/plugin-sdk/pkg/config"
 	regclient "github.com/omniviewdev/registry"
@@ -26,6 +27,8 @@ type SubmitThemeOptions struct {
 	Registry  string
 	Publisher string
 	APIKey    string
+	// ChangelogFile holds the release notes. A stable release needs them.
+	ChangelogFile string
 }
 
 // SubmitTheme publishes the same data archive for all targets. Only the registry
@@ -58,20 +61,27 @@ func SubmitTheme(ctx context.Context, opts SubmitThemeOptions) (*regclient.Submi
 	if strings.TrimSpace(metadata.Version) == "" {
 		return nil, errors.New("archived plugin.yaml must declare a version")
 	}
+	changelog, err := readChangelog(opts.ChangelogFile)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkReleaseNotes(metadata.ID, metadata.Version, changelog, opts.ChangelogFile); err != nil {
+		return nil, err
+	}
 
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	client := regclient.NewClient(regclient.WithBaseURL(strings.TrimRight(base.String(), "/")), regclient.WithAPIKey(opts.APIKey),
 		regclient.WithHTTPClient(&http.Client{Timeout: 30 * time.Second, CheckRedirect: noRedirect}))
 	submission, err := client.CreateSubmission(ctx, opts.Publisher, &regclient.CreateSubmissionRequest{
-		PluginID: metadata.ID, Version: metadata.Version,
+		PluginID: metadata.ID, Version: metadata.Version, Changelog: changelog,
 	})
 	if err != nil {
-		return nil, registryError(ctx, "create registry submission", err)
+		return nil, registryError(ctx, opts.APIKey, "create registry submission", err)
 	}
 	architectures := []string{"darwin_amd64", "darwin_arm64", "linux_amd64", "linux_arm64", "windows_amd64", "windows_arm64"}
 	urls, err := client.GenerateUploadURLs(ctx, submission.ID, architectures)
 	if err != nil {
-		return nil, registryError(ctx, fmt.Sprintf("submission %s: generate upload URLs", submission.ID), err)
+		return nil, registryError(ctx, opts.APIKey, fmt.Sprintf("submission %s: generate upload URLs", submission.ID), err)
 	}
 	upload := &http.Client{Timeout: 2 * time.Minute, CheckRedirect: noRedirect}
 	for _, arch := range architectures {
@@ -81,22 +91,47 @@ func SubmitTheme(ctx context.Context, opts SubmitThemeOptions) (*regclient.Submi
 	}
 	result, err := client.SubmitForReview(ctx, submission.ID)
 	if err != nil {
-		return nil, registryError(ctx, fmt.Sprintf("submit %s for validation", submission.ID), err)
+		return nil, registryError(ctx, opts.APIKey, fmt.Sprintf("submit %s for validation", submission.ID), err)
 	}
 	return result, nil
 }
 
-// registryError names the failed call and, for a refusal, its HTTP status. The
-// response text is dropped: it can reflect the publisher key.
-func registryError(ctx context.Context, operation string, err error) error {
+// registryError names the failed call and, for a refusal, its HTTP status and
+// the registry's message. A server error's text is dropped.
+func registryError(ctx context.Context, apiKey, operation string, err error) error {
 	var refused *regclient.APIError
 	switch {
 	case errors.As(err, &refused):
-		return fmt.Errorf("%s: registry returned HTTP %d", operation, refused.StatusCode)
+		message := publicMessage(refused.Message, apiKey)
+		if refused.StatusCode >= http.StatusInternalServerError || message == "" {
+			return fmt.Errorf("%s: registry returned HTTP %d", operation, refused.StatusCode)
+		}
+		return fmt.Errorf("%s: registry returned HTTP %d: %s", operation, refused.StatusCode, message)
 	case ctx.Err() != nil:
 		return fmt.Errorf("%s: %w", operation, ctx.Err())
 	}
 	return fmt.Errorf("%s: request failed", operation)
+}
+
+var urlQuery = regexp.MustCompile(`(https?://[^\s?"]*)\?[^\s"]*`)
+
+// publicMessage makes response text safe to print: it removes the publisher key,
+// URL queries, which sign uploads, and terminal control characters, and bounds
+// the length.
+func publicMessage(message, apiKey string) string {
+	message = strings.ReplaceAll(message, apiKey, "[redacted]")
+	message = urlQuery.ReplaceAllString(message, "${1}?[redacted]")
+	message = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, message)
+	const limit = 2000
+	if runes := []rune(message); len(runes) > limit {
+		message = string(runes[:limit]) + "..."
+	}
+	return strings.TrimSpace(message)
 }
 
 func registryURL(address string) (*url.URL, error) {
