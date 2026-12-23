@@ -8,7 +8,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.79.3
 	github.com/aws/smithy-go v1.22.3
 	github.com/omniviewdev/plugin-sdk v0.60.0
-	github.com/omniviewdev/registry v0.3.2-0.20261204005358-d06e38c9d9cc
+	github.com/omniviewdev/registry v0.5.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/viper v1.20.1
 	golang.org/x/text v0.43.0

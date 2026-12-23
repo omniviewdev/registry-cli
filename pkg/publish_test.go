@@ -19,6 +19,7 @@ const themeManifest = "id: arctic\nversion: 1.0.0\ncapabilities: [themes]\ntheme
 
 func TestSubmitThemeUploadsOnePortableArchive(t *testing.T) {
 	file, blob := writeThemeArchive(t, themeManifest)
+	notes := writeNotes(t)
 	for _, rejectUpload := range []bool{false, true} {
 		var mu sync.Mutex
 		uploaded := make(map[string]bool)
@@ -47,7 +48,7 @@ func TestSubmitThemeUploadsOnePortableArchive(t *testing.T) {
 			switch r.URL.Path {
 			case "/v1/publishers/local-publisher/submissions":
 				var request map[string]string
-				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request["plugin_id"] != "arctic" || request["version"] != "1.0.0" {
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request["plugin_id"] != "arctic" || request["version"] != "1.0.0" || request["changelog"] != "- First release\n" {
 					t.Error("submission did not use the manifest inside the archive")
 				}
 				result = map[string]string{"id": "theme-draft"}
@@ -79,6 +80,7 @@ func TestSubmitThemeUploadsOnePortableArchive(t *testing.T) {
 		}))
 		result, err := SubmitTheme(t.Context(), SubmitThemeOptions{
 			Archive: file, Registry: api.URL, Publisher: "local-publisher", APIKey: "local-test-key",
+			ChangelogFile: notes,
 		})
 		api.Close()
 		storage.Close()
@@ -116,8 +118,9 @@ func TestSubmitThemeRejectsInvalidManifestBeforeCreatingDraft(t *testing.T) {
 	}
 }
 
-func TestSubmitThemeKeepsRegistryResponseTextOutOfErrors(t *testing.T) {
+func TestSubmitThemeShowsRefusalsWithoutSecrets(t *testing.T) {
 	file, _ := writeThemeArchive(t, themeManifest)
+	notes := writeNotes(t)
 	for _, failing := range []string{"/submissions", "/upload-urls", "/submit"} {
 		t.Run(failing, func(t *testing.T) {
 			storage := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
@@ -125,7 +128,8 @@ func TestSubmitThemeKeepsRegistryResponseTextOutOfErrors(t *testing.T) {
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasSuffix(r.URL.Path, failing) {
 					w.WriteHeader(http.StatusForbidden)
-					io.WriteString(w, `{"message":"rejected key `+r.Header.Get("X-API-Key")+`"}`)
+					_, _ = io.WriteString(w, `{"message":"rejected key `+r.Header.Get("X-API-Key")+
+						`\u001b at https://storage.test/a?X-Amz-Signature=abc"}`)
 					return
 				}
 				var result any = map[string]string{"id": "theme-draft"}
@@ -143,15 +147,23 @@ func TestSubmitThemeKeepsRegistryResponseTextOutOfErrors(t *testing.T) {
 			defer api.Close()
 			_, err := SubmitTheme(t.Context(), SubmitThemeOptions{
 				Archive: file, Registry: api.URL, Publisher: "local-publisher", APIKey: "local-test-key",
+				ChangelogFile: notes,
 			})
-			if err == nil || !strings.Contains(err.Error(), "HTTP 403") {
-				t.Fatalf("submission error = %v, want the HTTP status", err)
-			}
-			if strings.Contains(err.Error(), "local-test-key") || strings.Contains(err.Error(), "rejected key") {
-				t.Fatalf("submission error passes the response through: %v", err)
+			const want = "HTTP 403: rejected key [redacted] at https://storage.test/a?[redacted]"
+			if err == nil || !strings.HasSuffix(err.Error(), want) {
+				t.Fatalf("submission error = %v, want it to end with %q", err, want)
 			}
 		})
 	}
+}
+
+func writeNotes(t *testing.T) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "notes.md")
+	if err := os.WriteFile(file, []byte("- First release\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return file
 }
 
 func writeThemeArchive(t *testing.T, manifest string) (string, []byte) {
