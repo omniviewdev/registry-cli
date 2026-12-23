@@ -1,6 +1,7 @@
 package pkg
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -48,5 +49,61 @@ func TestSubmitThemeChecksReleaseNotesBeforeAnyRequest(t *testing.T) {
 	}
 	if got := requests.Load(); got != 0 {
 		t.Fatalf("a refused changelog made %d requests", got)
+	}
+}
+
+func TestCheckReleaseNotesBoundaries(t *testing.T) {
+	if err := checkReleaseNotes("arctic", "1.1.0-rc.1", "", ""); err != nil {
+		t.Errorf("a prerelease needs no notes: %v", err)
+	}
+	err := checkReleaseNotes("arctic", "1.1.0-rc.1", " \n", "blank.md")
+	if err == nil || err.Error() != `changelog file "blank.md" is blank` {
+		t.Errorf("blank file on a prerelease: error = %v", err)
+	}
+	err = checkReleaseNotes("arctic", "1.0.0", "# 1.0.0", "it's new.md")
+	if err == nil || !strings.Contains(err.Error(), `--changelog-file 'it'\''s new.md'. Nothing`) {
+		t.Errorf("path in the suggested command: error = %v", err)
+	}
+	longest := strings.Repeat("é", regclient.MaxReleaseNotesLength)
+	file := filepath.Join(t.TempDir(), "longest.md")
+	if err := os.WriteFile(file, []byte(longest), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := readChangelog(file); err != nil || got != longest {
+		t.Errorf("a changelog at the limit: %d bytes, error = %v", len(got), err)
+	}
+}
+
+func TestRegistryErrorText(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status        int
+		message, want string
+	}{
+		"server error":   {500, "pq: password rejected", "op: registry returned HTTP 500"},
+		"bounded":        {400, strings.Repeat("é", 2001), "op: registry returned HTTP 400: " + strings.Repeat("é", 2000) + "..."},
+		"split key":      {401, "key local-\x1btest-\u202ekey", "op: registry returned HTTP 401: key [redacted]"},
+		"upper case URL": {400, "HTTPS://s.test/a?sig=abc", "op: registry returned HTTP 400: HTTPS://s.test/a?[redacted]"},
+		"bidi":           {400, "a\u202eb\u2066c", "op: registry returned HTTP 400: abc"},
+	} {
+		err := registryError(t.Context(), "local-test-key", "op", &regclient.APIError{StatusCode: tc.status, Message: tc.message})
+		if err.Error() != tc.want {
+			t.Errorf("%s: error = %q, want %q", name, err, tc.want)
+		}
+	}
+}
+
+func TestSubmitThemeTrimsTheKey(t *testing.T) {
+	archive, _ := writeThemeArchive(t, themeManifest)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"message":"got [`+r.Header.Get("X-API-Key")+`] for local-test-key"}`)
+	}))
+	defer api.Close()
+	_, err := SubmitTheme(t.Context(), SubmitThemeOptions{
+		Archive: archive, Registry: api.URL, Publisher: "local-publisher", APIKey: " local-test-key\n",
+		ChangelogFile: writeNotes(t),
+	})
+	if err == nil || !strings.HasSuffix(err.Error(), "got [[redacted]] for [redacted]") {
+		t.Fatalf("error = %v", err)
 	}
 }

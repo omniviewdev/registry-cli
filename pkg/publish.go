@@ -41,6 +41,8 @@ func SubmitTheme(ctx context.Context, opts SubmitThemeOptions) (*regclient.Submi
 	if !publisherSlug.MatchString(opts.Publisher) {
 		return nil, errors.New("publisher must be a registry slug of 3–40 lowercase letters, digits or hyphens")
 	}
+	// A key pasted from a file often ends in a newline.
+	opts.APIKey = strings.TrimSpace(opts.APIKey)
 	if opts.APIKey == "" {
 		return nil, errors.New("set OMNIVIEW_MARKETPLACE_API_KEY to a publisher key with the publish scope")
 	}
@@ -113,20 +115,21 @@ func registryError(ctx context.Context, apiKey, operation string, err error) err
 	return fmt.Errorf("%s: request failed", operation)
 }
 
-var urlQuery = regexp.MustCompile(`(https?://[^\s?"]*)\?[^\s"]*`)
+var urlQuery = regexp.MustCompile(`(?i)(https?://[^\s?"]*)\?[^\s"]*`)
 
-// publicMessage makes response text safe to print: it removes the publisher key,
-// URL queries, which sign uploads, and terminal control characters, and bounds
-// the length.
+// publicMessage makes response text safe to print: it removes terminal and
+// bidirectional control characters, then the publisher key and URL queries, which
+// sign uploads, and bounds the length.
 func publicMessage(message, apiKey string) string {
-	message = strings.ReplaceAll(message, apiKey, "[redacted]")
-	message = urlQuery.ReplaceAllString(message, "${1}?[redacted]")
+	// Controls go first: one inside the key or a URL would hide it.
 	message = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' || unicode.Is(unicode.Bidi_Control, r) {
 			return -1
 		}
 		return r
 	}, message)
+	message = strings.ReplaceAll(message, apiKey, "[redacted]")
+	message = urlQuery.ReplaceAllString(message, "${1}?[redacted]")
 	const limit = 2000
 	if runes := []rune(message); len(runes) > limit {
 		message = string(runes[:limit]) + "..."

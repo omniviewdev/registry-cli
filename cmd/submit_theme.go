@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -19,6 +20,9 @@ func init() {
 		Example: "  registry-cli submit-theme ./my-theme.tar.gz --publisher my-team --changelog-file release-notes/1.0.0.md",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("changelog-file") && options.ChangelogFile == "" {
+				return errors.New("--changelog-file needs a file path")
+			}
 			request := options
 			request.Archive = args[0]
 			request.APIKey = os.Getenv("OMNIVIEW_MARKETPLACE_API_KEY")

@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	regclient "github.com/omniviewdev/registry"
@@ -52,5 +54,23 @@ func checkReleaseNotes(pluginID, version, changelog, file string) error {
 	return fmt.Errorf("Release notes required: %s@%s was not submitted because %s. "+
 		"A stable release needs text that says what changed, for example:\n%s\n"+
 		"%s %s and run again with --changelog-file %s. Nothing was uploaded.",
-		pluginID, version, reason.Text(), regclient.ReleaseNotesExample, repair, file, file)
+		pluginID, version, reason.Text(), regclient.ReleaseNotesExample, repair, file, shellArg(file))
+}
+
+// shellArg quotes a path for a suggested command when the shell needs it.
+func shellArg(path string) string {
+	plain := "@%+=:,./-_"
+	if runtime.GOOS == "windows" {
+		plain += `\`
+	}
+	needsQuotes := strings.ContainsFunc(path, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(plain, r)
+	})
+	switch {
+	case !needsQuotes:
+		return path
+	case runtime.GOOS == "windows":
+		return `"` + path + `"`
+	}
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
